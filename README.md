@@ -1,4 +1,10 @@
-# RbxMCP (`rbx-mcp-server`)
+<p align="left">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/rbxmcp-logo.svg">
+    <source media="(prefers-color-scheme: light)" srcset="assets/rbxmcp-logo-light.svg">
+    <img alt="RbxMCP" src="assets/rbxmcp-logo-light.svg" height="64">
+  </picture>
+</p>
 
 An enhanced MCP server and Python toolkit over the [Roblox Studio MCP server](https://create.roblox.com/docs/studio/mcp) that ships inside Studio. It gives AI agents a smaller, safer, higher-leverage interface to the open Studio window than raw MCP tools alone.
 
@@ -185,6 +191,7 @@ python -m unittest discover -s tests -v
 ## Layout
 
 ```
+assets/               RbxMCP brand logo SVGs (dark & light mode README)
 src/rbx_mcp_server/   MCP server, client, session, services, Rojo sync, CLI
 plugins/host/         plugin discovery, config, and roblox-plugins CLI
 examples/             read-only and opt-in mutating samples
