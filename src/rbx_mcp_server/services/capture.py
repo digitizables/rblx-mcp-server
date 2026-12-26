@@ -1,7 +1,10 @@
-"""Viewport screenshots. Image bytes are written under the session artifacts folder."""
+"""Viewport and plugin GUI screenshots. Image bytes are written under the session artifacts folder."""
 
 from __future__ import annotations
 
+from typing import Any
+
+from rbx_mcp_server.parsers import extract_json
 from rbx_mcp_server.session import Session
 
 
@@ -30,4 +33,15 @@ class CaptureService:
             arguments["camera_position"] = list(position)
             arguments["look_at_position"] = list(look_at)
         result = self.session.call("screen_capture", arguments)
+        return list(result.image_paths)
+
+    def list_plugin_guis(self) -> Any:
+        """List visible Studio plugin GUIs (widgets/windows) and their plugin_gui_id values."""
+        result = self.session.call("list_plugin_guis", {})
+        parsed = extract_json(result.text)
+        return parsed if parsed is not None else result.text
+
+    def plugin_gui(self, plugin_gui_id: str) -> list[str]:
+        """Capture a screenshot of one visible plugin GUI by plugin_gui_id."""
+        result = self.session.call("capture_plugin_gui", {"plugin_gui_id": plugin_gui_id})
         return list(result.image_paths)

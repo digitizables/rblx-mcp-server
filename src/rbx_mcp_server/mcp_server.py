@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import base64
 import contextvars
+import inspect
 import json
 import os
 import sys
@@ -87,6 +88,7 @@ class Connection:
     def __init__(self, factory: Callable[[], Any] | None = None) -> None:
         self._factory = factory or self._connect
         self._agent: Any = None
+        self._selection: dict[str, str | None] | None = None
 
     @staticmethod
     def _connect() -> Any:
@@ -98,9 +100,36 @@ class Connection:
             auto_select=False,
         )
 
+    def remember_selection(
+        self,
+        *,
+        studio_id: str | None = None,
+        place_id: str | None = None,
+        name_contains: str | None = None,
+    ) -> None:
+        if studio_id or place_id or name_contains:
+            self._selection = {
+                "studio_id": studio_id,
+                "place_id": place_id,
+                "name_contains": name_contains,
+            }
+
+    def _restore_selection(self, agent: Any) -> None:
+        if not self._selection or not hasattr(agent, "select"):
+            return
+        from rbx_mcp_server.errors import AmbiguousStudioError, NoStudioError
+
+        try:
+            agent.select(**self._selection)
+        except (NoStudioError, AmbiguousStudioError):
+            pass
+
     def agent(self) -> Any:
         if self._agent is None:
-            self._agent = self._factory()
+            fresh = self._factory()
+            if self._selection is not None:
+                self._restore_selection(fresh)
+            self._agent = fresh
         return self._agent
 
     def drop(self) -> None:
@@ -130,7 +159,6 @@ class Tool:
     destructive: bool = False
     idempotent: bool = False
     open_world: bool = False
-    allow_unselected: bool = False
 
 
 def _text(value: Any) -> list[dict[str, Any]]:
@@ -216,7 +244,10 @@ _PROBE_SPEC_SCHEMA: dict[str, Any] = {
         "id": {"type": "string", "minLength": 1},
         "expression": {"type": "string", "description": "Single-line Luau expression to evaluate."},
         "datamodel": {"type": "string", "enum": ["Server", "Client"]},
-        "equals": {"description": "Optional expected JSON value."},
+        "equals": {
+            "type": ["string", "number", "boolean", "object", "array", "null"],
+            "description": "Optional expected JSON value.",
+        },
     },
     "required": ["id", "expression", "datamodel"],
 }
@@ -349,11 +380,22 @@ def _script_search(agent: Any, args: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _script_write(agent: Any, args: dict[str, Any]) -> ToolOutput:
-    result = agent.scripts.write(args["path"], args["source"], class_name=args.get("class_name") or "auto")
+    kwargs: dict[str, Any] = {"class_name": args.get("class_name") or "auto"}
+    if args.get("run_context") is not None:
+        kwargs["run_context"] = args["run_context"]
+    result = agent.scripts.write(args["path"], args["source"], **kwargs)
     return _json_output(plain(result))
 
 
 def _script_replace(agent: Any, args: dict[str, Any]) -> ToolOutput:
+    edits = args.get("edits")
+    if edits is not None:
+        if not isinstance(edits, list):
+            raise ValueError("edits must be an array of {old, new, replace_all?} objects.")
+        result = agent.scripts.multi_replace(args["path"], edits)
+        return _json_output(plain(result))
+    if "old" not in args or "new" not in args:
+        raise ValueError("Pass either 'edits' or both 'old' and 'new'.")
     result = agent.scripts.replace(
         args["path"], args["old"], args["new"], replace_all=bool(args.get("replace_all"))
     )
@@ -446,7 +488,21 @@ def _roblox_guidance(agent: Any, args: dict[str, Any]) -> ToolOutput | list[dict
         url = args.get("url")
         if not url:
             raise ValueError("url is required for action='docs_read'")
-        text = agent.docs.read(url, query=args.get("query") or None, context_lines=args.get("context_lines"))
+        read_kwargs: dict[str, Any] = {
+            "query": args.get("query") or None,
+            "context_lines": args.get("context_lines"),
+        }
+        return_full = args.get("return_full")
+        if return_full is not None:
+            try:
+                sig = inspect.signature(agent.docs.read)
+                if "return_full" in sig.parameters or any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+                ):
+                    read_kwargs["return_full"] = bool(return_full)
+            except (TypeError, ValueError):
+                read_kwargs["return_full"] = bool(return_full)
+        text = agent.docs.read(url, **read_kwargs)
         return _text(text)
     if action == "latest_features":
         return _json_output(agent.docs.latest_features())
@@ -520,15 +576,16 @@ def _open_cloud(agent: Any, args: dict[str, Any]) -> ToolOutput:
         body = args.get("body")
         if isinstance(body, (dict, list)):
             body = json.dumps(body)
-        return _json_output(
-            agent.cloud.invoke(
-                method,
-                endpoint,
-                body=body,
-                scopes=args.get("scopes") or None,
-                allow_high_risk=bool(args.get("allow_high_risk", False)),
-            )
-        )
+        invoke_kwargs: dict[str, Any] = {
+            "body": body,
+            "scopes": args.get("scopes") or None,
+            "allow_high_risk": bool(args.get("allow_high_risk", False)),
+        }
+        if args.get("body_encoding") is not None:
+            invoke_kwargs["body_encoding"] = args["body_encoding"]
+        if args.get("files") is not None:
+            invoke_kwargs["files"] = args["files"]
+        return _json_output(agent.cloud.invoke(method, endpoint, **invoke_kwargs))
     raise ValueError(f"Unknown open_cloud action: {action!r}")
 
 
@@ -550,23 +607,86 @@ def _asset_insert(agent: Any, args: dict[str, Any]) -> list[dict[str, Any]]:
 
 def _asset_generate(agent: Any, args: dict[str, Any]) -> ToolOutput:
     kind = args["kind"]
+    prompt = args.get("prompt")
     wait = bool(args.get("wait", True))
     timeout = float(args.get("timeout", 300))
     _emit_progress(0, 1, f"Generating {kind}")
     if kind == "material":
+        if not prompt:
+            raise ValueError("prompt is required for kind='material'")
         result = agent.assets.generate_material(
-            material_id=args.get("material_id") or args["prompt"][:32].replace(" ", "_"),
-            description=args["prompt"],
+            material_id=args.get("material_id") or prompt[:32].replace(" ", "_"),
+            description=prompt,
             base_material=args.get("base_material") or "Plastic",
             pattern=args.get("pattern") or "Regular",
             wait=wait,
             timeout=timeout,
         )
     elif kind == "mesh":
-        result = agent.assets.generate_mesh(args["prompt"], wait=wait, timeout=timeout)
+        mesh_kwargs: dict[str, Any] = {}
+        for src, dst in (
+            ("hint_image", "hintImage"),
+            ("max_triangles", "maxTriangles"),
+            ("part_names", "partNames"),
+            ("segmentation", "segmentation"),
+            ("size", "size"),
+        ):
+            if args.get(src) is not None:
+                mesh_kwargs[dst] = args[src]
+        if not prompt and "hintImage" not in mesh_kwargs:
+            raise ValueError("prompt or hint_image is required for kind='mesh'")
+        result = agent.assets.generate_mesh(prompt, wait=wait, timeout=timeout, **mesh_kwargs)
     elif kind == "procedural_model":
+        if prompt is None:
+            raise ValueError("prompt is required for kind='procedural_model' (may be empty string with image_uri)")
+        pm_kwargs: dict[str, Any] = {}
+        if args.get("part_names") is not None:
+            pm_kwargs["partNames"] = args["part_names"]
+        if args.get("segmentation") is not None:
+            pm_kwargs["segmentation"] = args["segmentation"]
         result = agent.assets.generate_procedural_model(
-            args["prompt"], image_uri=args.get("image_uri"), wait=wait, timeout=timeout
+            prompt, image_uri=args.get("image_uri"), wait=wait, timeout=timeout, **pm_kwargs
+        )
+    elif kind == "texture":
+        result = agent.assets.generate_texture(
+            prompt,
+            instance_path=args.get("instance_path"),
+            hint_image=args.get("hint_image"),
+            keep_existing_uv=args.get("keep_existing_uv"),
+            model=args.get("model"),
+            wait=wait,
+            timeout=timeout,
+        )
+    elif kind == "scene":
+        result = agent.assets.generate_scene(
+            prompt,
+            bounding_box_position=args.get("bounding_box_position"),
+            bounding_box_size=args.get("bounding_box_size"),
+            use_mesh_gen=args.get("use_mesh_gen"),
+            wait=wait,
+            timeout=timeout,
+        )
+    elif kind == "avatar":
+        if not prompt:
+            raise ValueError("prompt is required for kind='avatar'")
+        result = agent.assets.generate_avatar(
+            prompt,
+            avatar_name=args.get("avatar_name"),
+            attached_image_uri=args.get("image_uri"),
+            pipeline_name=args.get("pipeline_name"),
+            dynamic_head=args.get("dynamic_head"),
+            r15_plus=args.get("r15_plus"),
+            wait=wait,
+            timeout=float(args.get("timeout", 420)),
+        )
+    elif kind == "animation":
+        if not prompt and not args.get("input_asset_id"):
+            raise ValueError("prompt or input_asset_id is required for kind='animation'")
+        result = agent.assets.generate_animation(
+            prompt=prompt,
+            input_asset_id=args.get("input_asset_id"),
+            duration=args.get("duration"),
+            timeout=timeout,
         )
     else:
         raise ValueError(f"Unknown asset kind: {kind!r}")
@@ -574,8 +694,19 @@ def _asset_generate(agent: Any, args: dict[str, Any]) -> ToolOutput:
     return _json_output(result if isinstance(result, dict) else {"result": result})
 
 
-def _input_sim(agent: Any, args: dict[str, Any]) -> list[dict[str, Any]]:
+def _input_sim(agent: Any, args: dict[str, Any]) -> list[dict[str, Any]] | ToolOutput:
     action = args["action"]
+    plugin_gui_id = args.get("plugin_gui_id") or None
+    datamodel = args.get("datamodel") or None
+    if action == "list_plugin_guis":
+        result = agent.capture.list_plugin_guis()
+        return _json_output(result if isinstance(result, dict) else {"guis": result})
+    if action == "capture_plugin_gui":
+        if not plugin_gui_id:
+            raise ValueError("plugin_gui_id is required for action='capture_plugin_gui'")
+        paths = agent.capture.plugin_gui(plugin_gui_id)
+        blocks = _images(paths)
+        return blocks or _text("Studio returned no image.")
     if action == "press":
         if not args.get("key"):
             raise ValueError("key is required for action='press'")
@@ -585,12 +716,21 @@ def _input_sim(agent: Any, args: dict[str, Any]) -> list[dict[str, Any]]:
                 times=int(args.get("times", 1)),
                 target=args.get("instance_path"),
                 gap_ms=float(args.get("gap_ms", 30)),
+                plugin_gui_id=plugin_gui_id,
+                datamodel=datamodel,
             )
         )
     if action == "type_text":
         if args.get("text") is None:
             raise ValueError("text is required for action='type_text'")
-        return _text(agent.input.type_text(args["text"], target=args.get("instance_path")))
+        return _text(
+            agent.input.type_text(
+                args["text"],
+                target=args.get("instance_path"),
+                plugin_gui_id=plugin_gui_id,
+                datamodel=datamodel,
+            )
+        )
     if action == "click":
         return _text(
             agent.input.click(
@@ -598,6 +738,30 @@ def _input_sim(agent: Any, args: dict[str, Any]) -> list[dict[str, Any]]:
                 x=args.get("x"),
                 y=args.get("y"),
                 button=args.get("button") or "left",
+                plugin_gui_id=plugin_gui_id,
+                datamodel=datamodel,
+            )
+        )
+    if action == "move_to":
+        return _text(
+            agent.input.move_to(
+                instance_path=args.get("instance_path"),
+                x=args.get("x"),
+                y=args.get("y"),
+                plugin_gui_id=plugin_gui_id,
+                datamodel=datamodel,
+            )
+        )
+    if action == "scroll":
+        return _text(
+            agent.input.scroll(
+                args.get("direction") or "down",
+                steps=int(args.get("steps", 1)),
+                instance_path=args.get("instance_path"),
+                x=args.get("x"),
+                y=args.get("y"),
+                plugin_gui_id=plugin_gui_id,
+                datamodel=datamodel,
             )
         )
     if action == "walk_to":
@@ -651,6 +815,16 @@ def _place_manage(agent: Any, args: dict[str, Any]) -> ToolOutput:
             raise ValueError("action='save' requires confirm=true.")
         status = agent.save(notes=args.get("notes") or None)
         return _json_output(plain(status))
+    if action == "launch_headless":
+        if not args.get("confirm"):
+            raise ValueError("action='launch_headless' requires confirm=true.")
+        from rbx_mcp_server.transport import headless_command, launch_headless
+
+        place_id = args.get("place_id")
+        file_path = args.get("file_path")
+        cmd = headless_command(place_id=place_id, file_path=file_path)
+        proc = launch_headless(place_id=place_id, file_path=file_path)
+        return _json_output({"pid": proc.pid, "command": cmd})
     raise ValueError(f"Unknown place_manage action: {action!r}")
 
 
@@ -664,7 +838,6 @@ def _build_core_tools() -> list[Tool]:
             _status,
             read_only=True,
             idempotent=True,
-            allow_unselected=True,
         ),
         Tool(
             "select_studio",
@@ -673,7 +846,6 @@ def _build_core_tools() -> list[Tool]:
             _select_studio,
             read_only=True,
             idempotent=True,
-            allow_unselected=True,
         ),
         Tool(
             "tree",
@@ -740,19 +912,30 @@ def _build_core_tools() -> list[Tool]:
         Tool(
             "script_write",
             "Create a script or replace its whole source. Stops a running playtest first. "
-            "class_name: Script, LocalScript, ModuleScript, or auto.",
+            "class_name: Script, LocalScript, ModuleScript, or auto. Optional run_context sets Script.RunContext.",
             _obj({
                 "path": _STR,
                 "source": _STR,
                 "class_name": {"type": "string", "enum": ["Script", "LocalScript", "ModuleScript", "auto"]},
+                "run_context": {"type": "string", "enum": ["Legacy", "Server", "Client"]},
             }, ["path", "source"]),
             _script_write,
             destructive=True,
         ),
         Tool(
             "script_replace",
-            "Replace one exact snippet in a script; refuses ambiguous matches.",
-            _obj({"path": _STR, "old": _STR, "new": _STR, "replace_all": _BOOL}, ["path", "old", "new"]),
+            "Replace one exact snippet (old/new) or an atomic batch of snippets (edits) in a script; "
+            "refuses ambiguous matches.",
+            _obj({
+                "path": _STR,
+                "old": _STR,
+                "new": _STR,
+                "replace_all": _BOOL,
+                "edits": {
+                    "type": "array",
+                    "items": _obj({"old": _STR, "new": _STR, "replace_all": _BOOL}, ["old", "new"]),
+                },
+            }, ["path"]),
             _script_replace,
             destructive=True,
         ),
@@ -836,6 +1019,7 @@ def _build_core_tools() -> list[Tool]:
                 "url": _STR,
                 "limit": _INT,
                 "context_lines": _INT,
+                "return_full": _BOOL,
             }, ["action"]),
             _roblox_guidance,
             read_only=True,
@@ -881,12 +1065,20 @@ def _build_cloud_tools() -> list[Tool]:
         Tool(
             "open_cloud",
             "Open Cloud helper with Studio permissions: invoke, get_permissions, or request_permission_change. "
-            "High-risk scopes/DELETE/publish require allow_high_risk=true.",
+            "Supports body_encoding='multipart' and local file uploads. High-risk scopes/DELETE/publish require allow_high_risk=true.",
             _obj({
                 "action": {"type": "string", "enum": ["invoke", "get_permissions", "request_permission_change"]},
                 "method": {"type": "string", "enum": ["GET", "POST", "PUT", "PATCH", "DELETE"]},
                 "endpoint": _STR,
-                "body": {},
+                "body": {
+                    "type": ["string", "object", "array"],
+                    "description": "Request body (JSON string, or object/array auto-encoded to JSON).",
+                },
+                "body_encoding": {"type": "string", "enum": ["json", "multipart"]},
+                "files": {
+                    "type": "array",
+                    "items": _obj({"name": _STR, "path": _STR, "contentType": _STR}, ["name", "path"]),
+                },
                 "scopes": _STRS,
                 "allow_high_risk": _BOOL,
                 "permission": _STR,
@@ -905,8 +1097,28 @@ def _build_asset_tools() -> list[Tool]:
     return [
         Tool(
             "asset_search",
-            "Search Creator Store and inventories for assets. Read-only.",
-            _obj({"query": _STR, "scope": _STR, "assetType": _STR, "maxPrice": _NUM, "minPrice": _NUM}),
+            "Search Creator Store and inventories for assets. Price filters require scope='creator_store'. Read-only.",
+            _obj({
+                "query": _STR,
+                "scope": {"type": "string", "enum": ["auto", "creator_store", "user", "group", "universe"]},
+                "assetType": {
+                    "type": "string",
+                    "enum": ["Model", "Audio", "Mesh", "MeshPart", "Image", "Decal", "Video", "Package"],
+                },
+                "priceFilter": {"type": "string", "enum": ["free", "paid", "all"]},
+                "minPriceCents": _NUM,
+                "maxPriceCents": _NUM,
+                "maxResults": _INT,
+                "groupId": _STR,
+                "groupName": _STR,
+                "includeSources": _STRS,
+                "excludeSources": _STRS,
+                "tags": _STRS,
+                "facets": _STRS,
+                "verifiedCreatorsOnly": _BOOL,
+                "audioMinDuration": _NUM,
+                "audioMaxDuration": _NUM,
+            }),
             _asset_search,
             read_only=True,
             open_world=True,
@@ -920,17 +1132,38 @@ def _build_asset_tools() -> list[Tool]:
         ),
         Tool(
             "asset_generate",
-            "Generate a material, mesh, or procedural_model (async with wait_job polling).",
+            "Generate a material, mesh, procedural_model, texture, scene, avatar (async with wait_job polling), "
+            "or animation (Edit mode).",
             _obj({
-                "kind": {"type": "string", "enum": ["material", "mesh", "procedural_model"]},
+                "kind": {
+                    "type": "string",
+                    "enum": ["material", "mesh", "procedural_model", "texture", "scene", "avatar", "animation"],
+                },
                 "prompt": _STR,
                 "material_id": _STR,
                 "base_material": _STR,
                 "pattern": _STR,
                 "image_uri": _STR,
+                "instance_path": _STR,
+                "hint_image": _STR,
+                "max_triangles": _INT,
+                "part_names": _STR,
+                "segmentation": {"type": "string", "enum": ["auto", "none", "explicit"]},
+                "size": _obj({"x": _NUM, "y": _NUM, "z": _NUM}, ["x", "y", "z"]),
+                "keep_existing_uv": _BOOL,
+                "model": {"type": "string", "enum": ["Fast", "Quality"]},
+                "bounding_box_position": _obj({"x": _NUM, "y": _NUM, "z": _NUM}, ["x", "y", "z"]),
+                "bounding_box_size": _obj({"x": _NUM, "y": _NUM, "z": _NUM}, ["x", "y", "z"]),
+                "use_mesh_gen": _BOOL,
+                "avatar_name": _STR,
+                "pipeline_name": {"type": "string", "enum": ["npc", "modesty", "platform"]},
+                "dynamic_head": _BOOL,
+                "r15_plus": _BOOL,
+                "input_asset_id": _STR,
+                "duration": _NUM,
                 "wait": _BOOL,
                 "timeout": _NUM,
-            }, ["kind", "prompt"]),
+            }, ["kind"]),
             _asset_generate,
             open_world=True,
         ),
@@ -941,17 +1174,35 @@ def _build_input_tools() -> list[Tool]:
     return [
         Tool(
             "input_sim",
-            "Client playtest input simulation: press, type_text, click, or walk_to.",
+            "Playtest input and Studio/plugin GUI automation: press, type_text, click, move_to, scroll, "
+            "walk_to, list_plugin_guis, or capture_plugin_gui. Pass plugin_gui_id to target a plugin window "
+            "in Edit or Play mode.",
             _obj({
-                "action": {"type": "string", "enum": ["press", "type_text", "click", "walk_to"]},
+                "action": {
+                    "type": "string",
+                    "enum": [
+                        "press",
+                        "type_text",
+                        "click",
+                        "move_to",
+                        "scroll",
+                        "walk_to",
+                        "list_plugin_guis",
+                        "capture_plugin_gui",
+                    ],
+                },
                 "key": _STR,
                 "times": _INT,
                 "gap_ms": _NUM,
                 "text": _STR,
                 "instance_path": _STR,
+                "plugin_gui_id": _STR,
+                "datamodel": {"type": "string", "enum": ["Client", "Edit"]},
                 "x": _NUM,
                 "y": _NUM,
                 "button": {"type": "string", "enum": ["left", "right"]},
+                "direction": {"type": "string", "enum": ["up", "down"]},
+                "steps": _INT,
                 "position": _VEC3_ARR,
                 "speed": _NUM,
             }, ["action"]),
@@ -965,9 +1216,10 @@ def _build_place_tools() -> list[Tool]:
     return [
         Tool(
             "place_manage",
-            "Manage open places: list (start page only), open, close (confirm=true), or save (confirm=true, never publishes).",
+            "Manage open places: list (start page only), open, close (confirm=true), save (confirm=true, never publishes), "
+            "or launch_headless (confirm=true, starts Headless Roblox Studio).",
             _obj({
-                "action": {"type": "string", "enum": ["list", "open", "close", "save"]},
+                "action": {"type": "string", "enum": ["list", "open", "close", "save", "launch_headless"]},
                 "source": _STR,
                 "query": _STR,
                 "group_id": _INT,
@@ -981,7 +1233,6 @@ def _build_place_tools() -> list[Tool]:
             }, ["action"]),
             _place_manage,
             destructive=True,
-            allow_unselected=True,
         ),
     ]
 
@@ -1173,6 +1424,7 @@ class Server:
         self.connection = connection or Connection()
         self.tools = {tool.name: tool for tool in (TOOLS if tools is None else tools)}
         self._progress_sink = progress_sink
+        self._protocol_version: str = PROTOCOL_VERSIONS[0]
 
     def handle(self, message: dict[str, Any]) -> dict[str, Any] | None:
         method = message.get("method")
@@ -1226,6 +1478,7 @@ class Server:
     def _initialize(self, params: dict[str, Any]) -> dict[str, Any]:
         asked = params.get("protocolVersion")
         version = asked if asked in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[0]
+        self._protocol_version = version
         return {
             "protocolVersion": version,
             "capabilities": {
@@ -1235,11 +1488,11 @@ class Server:
             },
             "serverInfo": {"name": SERVER_NAME, "version": __version__},
             "instructions": (
-                "RbxMCP drives open Roblox Studio windows. Call studio_status first; if multiple windows are open, "
-                "call select_studio. Before using Roblox engine APIs from memory, call roblox_guidance "
-                "(best_practices / list_skills / get_skill). Edit-mode changes persist in the place and use "
-                "Studio undo waypoints, but nothing here saves or publishes unless explicitly confirmed. "
-                "For Rojo projects, run rojo_sync before playtest so Studio matches Git."
+                "RbxMCP drives open (or headless) Roblox Studio windows. Call studio_status first; if multiple "
+                "windows are open, call select_studio. Before any Roblox task or using engine APIs from memory, "
+                "call roblox_guidance (list_skills / get_skill and best_practices). Edit-mode changes persist in "
+                "the place and use Studio undo waypoints, but nothing here saves or publishes unless explicitly "
+                "confirmed. For Rojo projects, run rojo_sync before playtest so Studio matches Git."
             ),
         }
 
@@ -1340,9 +1593,20 @@ class Server:
                 try:
                     agent = self.connection.agent()
                     output = tool.handler(agent, arguments)
+                    if tool.name == "select_studio":
+                        selected_id = None
+                        if isinstance(output, ToolOutput) and isinstance(output.structured, dict):
+                            selected = output.structured.get("selected")
+                            if isinstance(selected, dict):
+                                selected_id = selected.get("id")
+                        self.connection.remember_selection(
+                            studio_id=selected_id or arguments.get("studio_id") or None,
+                            place_id=arguments.get("place_id") or None,
+                            name_contains=arguments.get("name_contains") or None,
+                        )
                     if isinstance(output, ToolOutput):
                         response: dict[str, Any] = {"content": output.content, "isError": False}
-                        if output.structured is not None:
+                        if output.structured is not None and self._protocol_version in ("2025-11-25", "2025-06-18"):
                             response["structuredContent"] = output.structured
                         return response
                     return {"content": output, "isError": False}
@@ -1385,12 +1649,37 @@ class Server:
         self._progress_sink = writer.write
         _log(f"ready (v{__version__}, {len(self.tools)} tools)")
         try:
-            for line in source:
-                line = line.strip()
+            while True:
+                line = source.readline()
                 if not line:
+                    break
+                if isinstance(line, bytes):
+                    line = line.decode("utf-8", errors="replace")
+                stripped = line.strip()
+                if not stripped:
                     continue
+                if stripped.lower().startswith("content-length:"):
+                    try:
+                        length = int(stripped.split(":", 1)[1].strip())
+                    except ValueError:
+                        writer.write(_error(None, -32700, "Invalid Content-Length header"))
+                        continue
+                    while True:
+                        header = source.readline()
+                        if not header:
+                            break
+                        if isinstance(header, bytes):
+                            header = header.decode("utf-8", errors="replace")
+                        if not header.strip():
+                            break
+                    raw_body = source.read(length)
+                    if isinstance(raw_body, bytes):
+                        raw_body = raw_body.decode("utf-8", errors="replace")
+                    stripped = raw_body.strip()
+                    if not stripped:
+                        continue
                 try:
-                    message = json.loads(line)
+                    message = json.loads(stripped)
                 except json.JSONDecodeError:
                     writer.write(_error(None, -32700, "Parse error"))
                     continue

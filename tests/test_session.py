@@ -249,6 +249,261 @@ class CatalogAndTransportTests(unittest.TestCase):
         transport._stderr = ["one", "two", "three", "four", "five"]
         self.assertEqual(transport.stderr_tail(), "stderr: two | three | four | five")
 
+    def test_generate_animation_injects_edit_and_input_tools_pick_datamodel(self) -> None:
+        client = FakeClient()
+        session = Session(client)  # type: ignore[arg-type]
+        session.start()
+        session.studio_id = "one"
+        session._state = StudioState(mode="Edit", available=("Edit",), focused="Edit", playing=False, raw_text=_EDIT)
+        session._state_at = time.monotonic()
+
+        session.call("generate_animation", {"textPrompt": "wave"})
+        self.assertEqual(client.calls[-1][1]["datamodel_type"], "Edit")
+
+        session.call("user_keyboard_input", {"actions": [{"action": "keyPress", "key_code": "E"}], "plugin_gui_id": "edit_explorer"})
+        self.assertEqual(client.calls[-1][1]["datamodel_type"], "Edit")
+
+        session.call("user_mouse_input", {"actions": [{"action": "mouseButtonClick", "mouse_button": "left", "x": 10, "y": 10}], "plugin_gui_id": "edit_explorer"})
+        self.assertEqual(client.calls[-1][1]["datamodel_type"], "Edit")
+
+        session._state = StudioState(mode="Play", available=("Client", "Server"), focused="Client", playing=True, raw_text=_PLAY)
+        session.call("user_keyboard_input", {"actions": [{"action": "keyPress", "key_code": "Space"}]})
+        self.assertEqual(client.calls[-1][1]["datamodel_type"], "Client")
+
+        with self.assertRaises(ModeError):
+            session.call("execute_luau", {"code": "return 1"})
+
+    def test_extended_keycodes_are_accepted(self) -> None:
+        from rbx_mcp_server.keys import require_key
+
+        for key in ("World0", "World95", "Thumbstick1Up", "Thumbstick2Right", "MouseWheel", "TrackpadPan", "ButtonCenter", "SpatialOrientation"):
+            self.assertEqual(require_key(key), key)
+
+    def test_windows_close_runs_taskkill_before_terminate(self) -> None:
+        from rbx_mcp_server import transport
+
+        events: list[str] = []
+
+        class FakeProc:
+            pid = 4321
+
+            def __init__(self) -> None:
+                self.alive = True
+
+            def poll(self):
+                return None if self.alive else 0
+
+            def terminate(self) -> None:
+                events.append("terminate")
+                self.alive = False
+
+            def wait(self, timeout=None) -> int:
+                events.append("wait")
+                return 0
+
+            def kill(self) -> None:
+                events.append("kill")
+                self.alive = False
+
+        t = transport.StdioTransport.__new__(transport.StdioTransport)
+        t._closed = False
+        t.proc = FakeProc()  # type: ignore[assignment]
+        t._lock = __import__("threading").Lock()
+        t._pending = {}
+
+        def fake_run(cmd, **_kwargs):
+            events.append(f"taskkill:{cmd[0]}")
+
+        with mock.patch.object(transport.os, "name", "nt"), mock.patch.object(transport.subprocess, "run", side_effect=fake_run):
+            t.close()
+
+        self.assertEqual(events[0], "taskkill:taskkill")
+        self.assertLess(events.index("taskkill:taskkill"), events.index("terminate"))
+
+    def test_headless_command_flags_and_validation(self) -> None:
+        from rbx_mcp_server.transport import headless_command
+
+        cmd_place = headless_command(place_id=12345, binary="/fake/Studio")
+        self.assertEqual(cmd_place, [str(__import__("pathlib").Path("/fake/Studio")), "--headless", "-placeId", "12345"])
+
+        cmd_file = headless_command(file_path="C:/game/place.rbxl", binary="/fake/Studio")
+        self.assertIn("--headless", cmd_file)
+        self.assertIn("-localPlaceFile", cmd_file)
+
+        with self.assertRaises(ValueError):
+            headless_command(place_id=1, file_path="a.rbxl", binary="/fake/Studio")
+
+
+class ServiceEnhancementTests(unittest.TestCase):
+    def _session(self, mode: str = "Edit") -> tuple[Session, FakeClient]:
+        client = FakeClient()
+        session = Session(client)  # type: ignore[arg-type]
+        session.start()
+        session.studio_id = "one"
+        if mode == "Play":
+            session._state = StudioState(mode="Play", available=("Client", "Server"), focused="Client", playing=True, raw_text=_PLAY)
+        else:
+            session._state = StudioState(mode="Edit", available=("Edit",), focused="Edit", playing=False, raw_text=_EDIT)
+        session._state_at = time.monotonic()
+        return session, client
+
+    def test_cloud_invoke_401_and_waf_403_handling(self) -> None:
+        from rbx_mcp_server.errors import PermissionDenied
+        from rbx_mcp_server.services.cloud import CloudService
+
+        session, client = self._session()
+        cloud = CloudService(session)
+
+        # Payload containing "401" as an ID must NOT retry a mutation.
+        calls: list[dict] = []
+
+        def ok_with_401_id(_name, args, _timeout):
+            calls.append(args)
+            return ToolResult(name="open_cloud_invoke", text='{"id": 401999, "status": 200}')
+
+        client.call_tool_raw = ok_with_401_id  # type: ignore[method-assign]
+        res = cloud.invoke("POST", "/cloud/v2/items", body='{"name":"x"}', body_encoding="multipart")
+        self.assertEqual(res["id"], 401999)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0]["bodyEncoding"], "multipart")
+
+        # Real HTTP 401 retries once.
+        calls.clear()
+
+        def real_401(_name, args, _timeout):
+            calls.append(args)
+            if len(calls) == 1:
+                return ToolResult(name="open_cloud_invoke", text="HTTP 401 Unauthorized")
+            return ToolResult(name="open_cloud_invoke", text='{"ok": true}')
+
+        client.call_tool_raw = real_401  # type: ignore[method-assign]
+        self.assertEqual(cloud.invoke("GET", "/cloud/v2/universes/1"), {"ok": True})
+        self.assertEqual(len(calls), 2)
+
+        # WAF 403 / error code 9009 must NOT raise PermissionDenied.
+        def waf_403(_name, _args, _timeout):
+            return ToolResult(name="open_cloud_invoke", text='{"status": 403, "code": 9009, "message": "WAF Blocked Request"}')
+
+        client.call_tool_raw = waf_403  # type: ignore[method-assign]
+        waf_res = cloud.invoke("GET", "/cloud/v2/universes/1")
+        self.assertEqual(waf_res["code"], 9009)
+
+        # Real scope 403 still raises PermissionDenied.
+        def real_403(_name, _args, _timeout):
+            return ToolResult(name="open_cloud_invoke", text="HTTP 403 Forbidden: scope has not been granted")
+
+        client.call_tool_raw = real_403  # type: ignore[method-assign]
+        with self.assertRaises(PermissionDenied):
+            cloud.invoke("GET", "/cloud/v2/universes/1")
+
+        with self.assertRaises(ValueError):
+            cloud.invoke("POST", "/cloud/v2/items", body_encoding="xml")
+
+    def test_asset_service_async_and_new_wrappers(self) -> None:
+        from rbx_mcp_server.services.assets import _ASYNC_TOOLS, AssetService
+
+        for tool_name in ("generate_scene", "generate_texture", "generate_avatar", "auto_setup_avatar"):
+            self.assertIn(tool_name, _ASYNC_TOOLS)
+
+        session, client = self._session()
+        assets = AssetService(session, sleep=lambda _s: None)
+        assets.generate_scene("a cozy village", use_mesh_gen=True, wait=False)
+        self.assertEqual(client.calls[-1][0], "generate_scene")
+        self.assertTrue(client.calls[-1][1]["async"])
+
+        assets.generate_texture("rusty metal", instance_path="Workspace.Box", model="Fast", wait=False)
+        self.assertEqual(client.calls[-1][0], "generate_texture")
+        self.assertTrue(client.calls[-1][1]["async"])
+
+        assets.generate_avatar("silver knight", pipeline_name="npc", wait=False)
+        self.assertEqual(client.calls[-1][0], "generate_avatar")
+        self.assertTrue(client.calls[-1][1]["async"])
+
+        assets.generate_animation(prompt="jump", duration=2.0)
+        self.assertEqual(client.calls[-1][0], "generate_animation")
+        self.assertEqual(client.calls[-1][1]["datamodel_type"], "Edit")
+
+        assets.segment_mesh(["body", "wheels"], instance_path="Workspace.Car")
+        self.assertEqual(client.calls[-1][0], "segment_mesh")
+
+    def test_input_service_plugin_gui_and_capture_helpers(self) -> None:
+        from rbx_mcp_server.errors import EditError
+        from rbx_mcp_server.services.capture import CaptureService
+        from rbx_mcp_server.services.input_sim import InputService
+
+        session, client = self._session(mode="Edit")
+        inp = InputService(session)
+        inp.click(x=40, y=50, plugin_gui_id="edit_explorer")
+        self.assertEqual(client.calls[-1][0], "user_mouse_input")
+        self.assertEqual(client.calls[-1][1]["datamodel_type"], "Edit")
+        self.assertEqual(client.calls[-1][1]["plugin_gui_id"], "edit_explorer")
+
+        inp.move_to(x=10, y=20, plugin_gui_id="edit_explorer")
+        self.assertEqual(client.calls[-1][1]["actions"][0]["action"], "moveTo")
+
+        inp.scroll("up", steps=2, x=10, y=20, plugin_gui_id="edit_explorer")
+        self.assertEqual(len(client.calls[-1][1]["actions"]), 2)
+        self.assertEqual(client.calls[-1][1]["actions"][0]["action"], "scrollUp")
+
+        inp.type_text("Coins", plugin_gui_id="edit_explorer")
+        self.assertEqual(client.calls[-1][1]["datamodel_type"], "Edit")
+        self.assertEqual(client.calls[-1][1]["plugin_gui_id"], "edit_explorer")
+
+        with self.assertRaises(EditError):
+            inp.click(instance_path="LocalPlayer.PlayerGui.Btn", plugin_gui_id="edit_explorer")
+
+        cap = CaptureService(session)
+        cap.list_plugin_guis()
+        self.assertEqual(client.calls[-1][0], "list_plugin_guis")
+        cap.plugin_gui("edit_explorer")
+        self.assertEqual(client.calls[-1][0], "capture_plugin_gui")
+        self.assertEqual(client.calls[-1][1]["plugin_gui_id"], "edit_explorer")
+
+    def test_script_write_run_context_and_multi_replace(self) -> None:
+        from rbx_mcp_server.errors import EditError
+        from rbx_mcp_server.services.scripts import ScriptService
+
+        session, client = self._session(mode="Edit")
+        svc = ScriptService(session)
+        svc.write(
+            "game.ReplicatedStorage.ClientBoot",
+            "print('boot')\n",
+            class_name="Script",
+            run_context="Client",
+            existing_source=None,
+            ensure_edit=False,
+        )
+        names = [name for name, _args in client.calls]
+        self.assertIn("multi_edit", names)
+        self.assertIn("execute_luau", names)
+        luau_code = next(args["code"] for name, args in client.calls if name == "execute_luau")
+        self.assertIn("Enum.RunContext.Client", luau_code)
+
+        with self.assertRaises(EditError):
+            svc.write("game.ReplicatedStorage.Bad", "", class_name="Script", run_context="Bogus")
+
+        client.calls.clear()
+
+        def read_two_lines(name, args, _timeout):
+            client.calls.append((name, dict(args)))
+            if name == "get_studio_state":
+                return ToolResult(name=name, text=_EDIT)
+            if name == "script_read":
+                return ToolResult(name=name, text="1→local a = 1\n2→local b = 2\n")
+            return ToolResult(name=name, text='{"ok":true}')
+
+        client.call_tool_raw = read_two_lines  # type: ignore[method-assign]
+        svc.multi_replace(
+            "game.ServerScriptService.Main",
+            [
+                {"old": "local a = 1", "new": "local a = 10"},
+                {"old": "local b = 2", "new": "local b = 20"},
+            ],
+        )
+        me_calls = [args for name, args in client.calls if name == "multi_edit"]
+        self.assertEqual(len(me_calls), 1)
+        self.assertEqual(len(me_calls[0]["edits"]), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

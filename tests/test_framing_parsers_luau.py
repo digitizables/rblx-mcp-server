@@ -229,6 +229,39 @@ class LuauTests(unittest.TestCase):
             with self.assertRaises(EditError):
                 dm.destroy(service_name)
 
+    def test_wrap_undo_multi_return_encode_types_and_single_undo_batch(self) -> None:
+        from rbx_mcp_server.luau_gen import _HELPERS, wrap_undo_recording
+        from rbx_mcp_server.services.datamodel import DataModelService
+
+        wrapped = wrap_undo_recording("return 1, 2, 3", "Multi")
+        self.assertIn("table.pack", wrapped)
+        self.assertIn("table.unpack", wrapped)
+
+        self.assertIn("value:GetComponents()", _HELPERS)
+        for kind in ('kind == "UDim"', 'kind == "UDim2"', 'kind == "NumberRange"', 'kind == "BrickColor"'):
+            self.assertIn(kind, _HELPERS)
+
+        calls: list[str] = []
+
+        class FakeSession:
+            def call(self, name, args, **kwargs):
+                calls.append(args["code"])
+                from rbx_mcp_server.results import ToolResult
+
+                return ToolResult(name=name, text='{"ok": true, "paths": []}')
+
+            def invalidate_state(self):
+                pass
+
+        specs = [
+            {"parent": "Workspace", "name": f"P{i}", "class_name": "Part"}
+            for i in range(60)
+        ]
+        DataModelService(FakeSession()).apply(specs, chunk_size=20, undo_name="Batch")  # type: ignore[arg-type]
+        self.assertEqual(len(calls), 1)
+        self.assertIn("idx % 20 == 0", calls[0])
+        self.assertIn("TryBeginRecording", calls[0])
+
 
 class PathAndCloudTests(unittest.TestCase):
     def test_path_dialects(self) -> None:

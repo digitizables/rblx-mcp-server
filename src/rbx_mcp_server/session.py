@@ -193,10 +193,9 @@ class Session:
             if "Edit" in spec.datamodels:
                 return "Edit"
             return None
-        if spec.datamodels == ("Client",):
-            return "Client"
-        if spec.datamodels == ("Edit",):
-            return None
+        play_dms = tuple(dm for dm in spec.datamodels if dm in ("Client", "Server"))
+        if len(play_dms) == 1:
+            return play_dms[0]
         return None
 
     def _read(self, spec: ToolSpec, arguments: dict, timeout: float) -> ToolResult:

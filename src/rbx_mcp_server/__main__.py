@@ -45,7 +45,18 @@ def main(argv: list[str] | None = None) -> int:
         help="Comma-separated tool groups: core, cloud, assets, input, places, plugins, or all (default: core).",
     )
     mcp.add_argument("--studio-name", help="Auto-select the Studio whose name contains this text.")
+    headless = sub.add_parser("headless", help="Launch Roblox Studio in headless mode (Early Access).")
+    headless_target = headless.add_mutually_exclusive_group()
+    headless_target.add_argument("--place-id", type=int, help="Roblox place ID to open.")
+    headless_target.add_argument("--file", dest="file_path", help="Local .rbxl or .rbxlx file path to open.")
     args = parser.parse_args(argv)
+    if args.command == "headless":
+        from rbx_mcp_server.transport import headless_command, launch_headless
+
+        cmd = headless_command(place_id=args.place_id, file_path=args.file_path)
+        proc = launch_headless(place_id=args.place_id, file_path=args.file_path)
+        print(json.dumps({"pid": proc.pid, "command": cmd}, indent=2))
+        return 0
     if args.command == "mcp":
         if args.studio_name:
             os.environ["RBXMCP_STUDIO_NAME"] = args.studio_name

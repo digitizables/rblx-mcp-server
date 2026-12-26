@@ -16,8 +16,8 @@ The overlay in `src/rbx_mcp_server/catalog.py` is the source of truth for retry 
 | `open_place` | `place_manage` (optional) | mutation. Timeout 180s. Invalidates state cache |
 | `close_place` | `place_manage` (optional) | mutation. Clears `studio_id` and state cache |
 | `list_plugin_actions` | `agent.call` | read |
-| `list_plugin_guis` | `agent.call` | read. Visible plugin GUIs and `plugin_gui_id` values |
-| `capture_plugin_gui` | `agent.call` | read. Screenshot of one visible plugin GUI |
+| `list_plugin_guis` | `capture.list_plugin_guis` | read. Visible plugin GUIs and `plugin_gui_id` values |
+| `capture_plugin_gui` | `capture.plugin_gui` | read. Screenshot of one visible plugin GUI |
 | `open_plugin` | `agent.call` | mutation. Pass all four ids from the list |
 
 ## Scripts
@@ -47,13 +47,13 @@ The overlay in `src/rbx_mcp_server/catalog.py` is the source of truth for retry 
 | `video_capture` | `playtest.record` | mutation, Client only. Stop payload keeps `status`, `recording_id`, artifact paths, and `warnings` |
 | `subagent` | `agent.call` only | mutation. No nesting. Do not use it as the playtest loop |
 
-## Input (Client, playtest running)
+## Input (Client playtest, or Client/Edit with `plugin_gui_id`)
 
 | Tool | Wrapper | Policy |
 | --- | --- | --- |
-| `character_navigation` | `agent.input.walk_to` | mutation. Speed 0.1–10 |
-| `user_keyboard_input` | `agent.input.press`, `type_text` | mutation |
-| `user_mouse_input` | `agent.input.click` | mutation |
+| `character_navigation` | `agent.input.walk_to` | mutation. Client only. Speed 0.1–10 |
+| `user_keyboard_input` | `agent.input.press`, `type_text` | mutation. Client or Edit (with `plugin_gui_id`) |
+| `user_mouse_input` | `agent.input.click`, `move_to`, `scroll` | mutation. Client or Edit (with `plugin_gui_id`) |
 
 ## Assets
 
@@ -66,19 +66,19 @@ The overlay in `src/rbx_mcp_server/catalog.py` is the source of truth for retry 
 | `generate_mesh` | `assets.generate_mesh` | mutation. `async=true`, then `wait_job` |
 | `generate_material` | `assets.generate_material` | mutation. Does not assign the variant onto a part |
 | `generate_procedural_model` | `assets.generate_procedural_model` | mutation. Inserts the model. `wait` defaults to false |
-| `generate_texture` | `agent.call` | mutation. Re-textures a MeshPart or Model in place |
-| `generate_scene` | `agent.call` | mutation. No async flag on this build |
-| `segment_mesh` | `agent.call` | mutation. At most 5 parts. Keeps the source |
-| `auto_setup_avatar` | `agent.call` with timeout 420 | mutation. Often 3–5 minutes |
+| `generate_texture` | `assets.generate_texture` | mutation. Re-textures a MeshPart or Model in place. Supports `async=true` |
+| `generate_scene` | `assets.generate_scene` | mutation. Supports `async=true` |
+| `segment_mesh` | `assets.segment_mesh` | mutation. At most 5 parts. Keeps the source |
+| `auto_setup_avatar` | `assets.auto_setup_avatar` | mutation. Often 3–5 minutes. Supports `async=true` |
 | `wait_job_finished` | `assets.wait_job` | job poll. About 45s per call, so the helper loops |
-| `generate_animation` | `agent.call` | mutation. Timeout 300s |
-| `generate_avatar` | `agent.call` | mutation. Timeout 420s |
+| `generate_animation` | `assets.generate_animation` | mutation. Edit datamodel required. Timeout 300s |
+| `generate_avatar` | `assets.generate_avatar` | mutation. Supports `async=true`. Timeout 420s |
 
 ## Docs, skills, cloud
 
 | Tool | Wrapper | Policy |
 | --- | --- | --- |
-| `http_get` | `docs.read`, `docs.engine_class` | read. Allowlisted `.md` and `llms.txt` only |
+| `http_get` | `docs.read`, `docs.engine_class` | read. Allowlisted `.md` and `llms.txt` only. Supports `return_full=true` |
 | `get_best_practices` | `docs.best_practices` | read. Current Roblox API guidance and replacements |
 | `list_roblox_skills` | `skills.list` | read. Alias for legacy `list_skills` |
 | `get_roblox_skill` | `skills.load`, `skills.ensure` | read. Alias for legacy `skill` |

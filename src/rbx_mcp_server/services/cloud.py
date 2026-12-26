@@ -7,9 +7,21 @@ guard only stops the agent from firing one by accident.
 
 from __future__ import annotations
 
+import re
+
 from rbx_mcp_server.errors import HighRiskRefused, PermissionDenied, ToolFailed
 from rbx_mcp_server.parsers import extract_json
 from rbx_mcp_server.session import Session
+
+_HTTP_401_RE = re.compile(
+    r"(?:^|\b(?:http(?:/\d(?:\.\d)?)?|status(?:\s+code)?)\s*[:=]?\s*)401\b|\b401\s+unauthorized\b",
+    re.IGNORECASE,
+)
+_HTTP_403_RE = re.compile(
+    r"(?:^|\b(?:http(?:/\d(?:\.\d)?)?|status(?:\s+code)?)\s*[:=]?\s*)403\b|\b403\s+forbidden\b",
+    re.IGNORECASE,
+)
+_WAF_CODE_RE = re.compile(r"\b(?:error\s+code|code)\s*[:=]?\s*9009\b", re.IGNORECASE)
 
 _HIGH_RISK_PREFIXES = (
     "universe:write",
@@ -72,22 +84,32 @@ class CloudService:
         endpoint: str,
         *,
         body: str | None = None,
+        body_encoding: str | None = None,
         scopes: list[str] | None = None,
         files: list[dict] | None = None,
         allow_high_risk: bool = False,
     ) -> dict:
         assess_cloud_call(method, endpoint, scopes, allow_high_risk=allow_high_risk)
-        arguments: dict = {"method": method.upper(), "endpoint": endpoint, "scopes": scopes, "body": body, "files": files}
+        if body_encoding is not None and body_encoding not in ("json", "multipart"):
+            raise ValueError(f"body_encoding must be 'json' or 'multipart', got {body_encoding!r}")
+        arguments: dict = {
+            "method": method.upper(),
+            "endpoint": endpoint,
+            "scopes": scopes,
+            "body": body,
+            "bodyEncoding": body_encoding,
+            "files": files,
+        }
         policy = "read" if method.upper() == "GET" else "mutation"
         try:
             result = self.session.call("open_cloud_invoke", arguments, retry=policy)
         except ToolFailed as exc:
             self._raise_permission(exc)
-            if "401" in exc.detail:
+            if _is_http_401(exc.detail):
                 result = self.session.call("open_cloud_invoke", arguments, retry=policy)
             else:
                 raise
-        if "401" in result.text:
+        if _is_http_401(result.text):
             result = self.session.call("open_cloud_invoke", arguments, retry=policy)
         self._raise_permission(ToolFailed("open_cloud_invoke", result.text) if _denied(result.text) else None)
         payload = extract_json(result.text)
@@ -129,11 +151,51 @@ class CloudService:
             ) from exc
 
 
+def _json_status(text: str) -> int | None:
+    payload = extract_json(text)
+    if not isinstance(payload, dict):
+        return None
+    for key in ("status", "statusCode", "httpStatus", "code"):
+        val = payload.get(key)
+        if isinstance(val, int) and not isinstance(val, bool):
+            return val
+        if isinstance(val, str) and val.isdigit():
+            return int(val)
+    return None
+
+
+def _is_http_401(text: str) -> bool:
+    if _json_status(text) == 401:
+        return True
+    return _HTTP_401_RE.search(text) is not None
+
+
+def _is_waf_block(text: str) -> bool:
+    lowered = text.lower()
+    if "waf blocked request" in lowered:
+        return True
+    payload = extract_json(text)
+    if isinstance(payload, dict):
+        for key in ("code", "errorCode", "error_code"):
+            val = payload.get(key)
+            if val == 9009 or val == "9009":
+                return True
+        errors = payload.get("errors")
+        if isinstance(errors, list):
+            for item in errors:
+                if isinstance(item, dict) and item.get("code") in (9009, "9009"):
+                    return True
+    return _WAF_CODE_RE.search(text) is not None
+
+
 def _denied(text: str) -> bool:
+    if _is_waf_block(text):
+        return False
     lowered = text.lower()
     return (
         "has not been granted" in lowered
-        or "403" in lowered
+        or _json_status(text) == 403
+        or _HTTP_403_RE.search(text) is not None
         or "lacking capability" in lowered
         or "not in the assistant http allowlist" in lowered
         or "studio access to apis is not allowed" in lowered

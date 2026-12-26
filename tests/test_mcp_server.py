@@ -296,6 +296,111 @@ class CallTests(unittest.TestCase):
                 else:
                     os.environ["ROBLOX_STUDIO_PLUGIN_ROOT"] = prev
 
+    def test_updated_tool_schemas_and_new_actions(self) -> None:
+        tools = {t.name: t for t in build_tools("cloud,assets,input,places")}
+        search_props = tools["asset_search"].schema["properties"]
+        self.assertIn("maxPriceCents", search_props)
+        self.assertIn("minPriceCents", search_props)
+        self.assertIn("priceFilter", search_props)
+        self.assertNotIn("maxPrice", search_props)
+        self.assertNotIn("minPrice", search_props)
+
+        cloud_props = tools["open_cloud"].schema["properties"]
+        self.assertIn("body_encoding", cloud_props)
+        self.assertIn("files", cloud_props)
+        self.assertIn("type", cloud_props["body"])
+
+        gen_kinds = tools["asset_generate"].schema["properties"]["kind"]["enum"]
+        for k in ("texture", "scene", "avatar", "animation"):
+            self.assertIn(k, gen_kinds)
+
+        inp_actions = tools["input_sim"].schema["properties"]["action"]["enum"]
+        for a in ("move_to", "scroll", "list_plugin_guis", "capture_plugin_gui"):
+            self.assertIn(a, inp_actions)
+        self.assertIn("plugin_gui_id", tools["input_sim"].schema["properties"])
+
+        place_actions = tools["place_manage"].schema["properties"]["action"]["enum"]
+        self.assertIn("launch_headless", place_actions)
+
+        # launch_headless refuses without confirm=true
+        server = Server(Connection(factory=lambda: SimpleNamespace(close=lambda: None)), tools=[tools["place_manage"]])
+        reply = server.handle(_request("tools/call", {"name": "place_manage", "arguments": {"action": "launch_headless"}}))
+        assert reply is not None
+        self.assertTrue(reply["result"]["isError"])
+        self.assertIn("confirm=true", reply["result"]["content"][0]["text"])
+
+        # script_replace supports multi-hunk edits and roblox_guidance forwards return_full
+        captured: dict = {}
+        fake_agent = SimpleNamespace(
+            scripts=SimpleNamespace(
+                multi_replace=lambda path, edits: captured.setdefault("edits", (path, edits)) and SimpleNamespace(
+                    path=path, created=False, unchanged=False, class_name=None, note=""
+                ),
+                replace=lambda *a, **k: None,
+            ),
+            docs=SimpleNamespace(
+                read=lambda url, query=None, context_lines=None, return_full=None: captured.setdefault(
+                    "read", (url, query, return_full)
+                ) and "doc-body",
+            ),
+        )
+        core_server = Server(Connection(factory=lambda: fake_agent))
+        rep = core_server.handle(_request("tools/call", {
+            "name": "script_replace",
+            "arguments": {"path": "game.ServerScriptService.A", "edits": [{"old": "a", "new": "b"}]},
+        }))
+        assert rep is not None
+        self.assertFalse(rep["result"]["isError"])
+        self.assertEqual(captured["edits"][0], "game.ServerScriptService.A")
+
+        doc = core_server.handle(_request("tools/call", {
+            "name": "roblox_guidance",
+            "arguments": {"action": "docs_read", "url": "https://create.roblox.com/docs/a.md", "query": "x", "return_full": True},
+        }))
+        assert doc is not None
+        self.assertFalse(doc["result"]["isError"])
+        self.assertEqual(captured["read"], ("https://create.roblox.com/docs/a.md", "x", True))
+
+    def test_structured_content_respects_protocol_version_and_reconnect_selection(self) -> None:
+        selected_calls: list[dict] = []
+
+        def make_agent():
+            session = SimpleNamespace(
+                studio_id=None,
+                registry=SimpleNamespace(names=lambda: [], missing_from_live=lambda: [], unknown_to_overlay=lambda: []),
+            )
+
+            def select(studio_id=None, place_id=None, name_contains=None):
+                selected_calls.append({"studio_id": studio_id, "place_id": place_id, "name_contains": name_contains})
+                session.studio_id = studio_id or "id-2"
+                return SimpleNamespace(id=session.studio_id, name="Beta", mode="Edit", place_id="2")
+
+            return SimpleNamespace(
+                studios=lambda: [SimpleNamespace(id="id-2", name="Beta", mode="Edit", place_id="2")],
+                select=select,
+                session=session,
+                playtest=SimpleNamespace(state=lambda: SimpleNamespace(mode="Edit", playing=False, available=("Edit",))),
+                close=lambda: None,
+            )
+
+        conn = Connection(factory=make_agent)
+        server = Server(conn)
+        server.handle(_request("initialize", {"protocolVersion": "2025-03-26"}))
+        old_reply = server.handle(_request("tools/call", {"name": "studio_status"}))
+        assert old_reply is not None
+        self.assertNotIn("structuredContent", old_reply["result"])
+
+        server.handle(_request("initialize", {"protocolVersion": "2025-06-18"}))
+        new_reply = server.handle(_request("tools/call", {"name": "studio_status"}))
+        assert new_reply is not None
+        self.assertIn("structuredContent", new_reply["result"])
+
+        server.handle(_request("tools/call", {"name": "select_studio", "arguments": {"studio_id": "id-2"}}))
+        conn.drop()
+        reconnected = conn.agent()
+        self.assertEqual(reconnected.session.studio_id, "id-2")
+        self.assertGreaterEqual(len(selected_calls), 2)
+
 
 SOURCEMAP = {
     "name": "Game",
@@ -543,6 +648,50 @@ class RojoSyncTests(unittest.TestCase):
 
     def test_serve_probe_is_none_when_nothing_listens(self) -> None:
         self.assertIsNone(rojo_serve_project(port=1, timeout=0.2))
+
+    def test_sync_uses_project_serve_port_meta_run_context_and_skips_redundant_reads(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            project = self._project(folder)
+            (project / "default.project.json").write_text(json.dumps({"name": "Game", "servePort": 39999}), encoding="utf-8")
+            (project / "src/server/Main.meta.json").write_text(
+                json.dumps({"properties": {"RunContext": "Client"}}),
+                encoding="utf-8",
+            )
+            probed_ports: list[int] = []
+            write_calls: list[dict] = []
+
+            def probe(port=34872):
+                probed_ports.append(port)
+                return None
+
+            def write(path, source, *, class_name=None, run_context=None, existing_source=None, ensure_edit=True):
+                write_calls.append({
+                    "path": path,
+                    "class_name": class_name,
+                    "run_context": run_context,
+                    "existing_source": existing_source,
+                    "ensure_edit": ensure_edit,
+                })
+                return SimpleNamespace(created=existing_source is None, unchanged=False)
+
+            agent = SimpleNamespace(
+                luau=SimpleNamespace(run_json=lambda *a, **k: {
+                    "ReplicatedStorage.Shared.Rules": {"c": "ModuleScript", "s": "return 1\n"},
+                    "ReplicatedStorage.Shared.Inputs": {"c": "ModuleScript", "s": "return 'old'\n"},
+                    "ServerScriptService.Server.Main": {"c": "Script", "s": "print('old')\n"},
+                }),
+                scripts=SimpleNamespace(write=write),
+                datamodel=SimpleNamespace(destroy=lambda *_a, **_k: None),
+                context=SimpleNamespace(forget_script=lambda _path: None),
+            )
+            report = sync(agent, project, sourcemap=SOURCEMAP, serve_probe=probe)
+            self.assertEqual(probed_ports, [39999])
+            self.assertEqual(report.errors, [])
+            by_path = {c["path"]: c for c in write_calls}
+            self.assertEqual(by_path["game.ServerScriptService.Server.Main"]["run_context"], "Client")
+            self.assertEqual(by_path["game.ServerScriptService.Server.Main"]["existing_source"], "print('old')\n")
+            self.assertFalse(by_path["game.ServerScriptService.Server.Main"]["ensure_edit"])
+            self.assertIsNone(by_path["game.ReplicatedStorage.Shared.Inputs.Keys"]["existing_source"])
 
 
 class StdioTests(unittest.TestCase):

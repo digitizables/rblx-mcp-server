@@ -61,7 +61,21 @@ local function encode(value, depth)
         return { type = "Color3", r = value.R, g = value.G, b = value.B }
     elseif kind == "CFrame" then
         local p = value.Position
-        return { type = "CFrame", x = p.X, y = p.Y, z = p.Z }
+        return { type = "CFrame", x = p.X, y = p.Y, z = p.Z, components = { value:GetComponents() } }
+    elseif kind == "UDim" then
+        return { type = "UDim", scale = value.Scale, offset = value.Offset }
+    elseif kind == "UDim2" then
+        return {
+            type = "UDim2",
+            x_scale = value.X.Scale,
+            x_offset = value.X.Offset,
+            y_scale = value.Y.Scale,
+            y_offset = value.Y.Offset,
+        }
+    elseif kind == "NumberRange" then
+        return { type = "NumberRange", min = value.Min, max = value.Max }
+    elseif kind == "BrickColor" then
+        return { type = "BrickColor", name = value.Name }
     elseif kind == "EnumItem" then
         return tostring(value)
     elseif kind == "Instance" then
@@ -295,14 +309,14 @@ def _loop_count(header: str) -> int | None:
     return None
 
 
-def _creates_in_loop(code: str) -> bool:
+def _creates_in_loop(code: str, *, _stripped: str | None = None) -> bool:
     """True when an Instance.new sits inside a loop body that may run many times.
 
     A loop with an unknown size counts as bulk. Loops whose size is written in the code (literal
     bounds or a literal table) only count once their nested sizes multiply past BOUNDED_CREATES, so
     `for _, name in { "Blocks", "Wells" } do Instance.new("Folder") end` is not flagged.
     """
-    stripped = _strip_strings_and_comments(code)
+    stripped = _stripped if _stripped is not None else _strip_strings_and_comments(code)
     stack: list[tuple[str, int | None]] = []
     loop_do_pending = 0
     for match in _TOKEN.finditer(stripped):
@@ -350,14 +364,15 @@ def yield_risk(code: str) -> str | None:
     body with no task.wait. Instance.new outside every loop is fine, so a few one-off parts next to a
     loop that only sets properties no longer trips it.
     """
-    has_wait = "task.wait" in code
-    has_while = re.search(r"\bwhile\b", _strip_strings_and_comments(code)) is not None
+    stripped = _strip_strings_and_comments(code)
+    has_wait = re.search(r"\btask\s*\.\s*wait\b", stripped) is not None
+    has_while = re.search(r"\bwhile\b", stripped) is not None
     if has_while and not has_wait:
         return (
             "This while-loop never calls task.wait(). execute_luau runs on Studio's main thread "
             "until it yields, and a spin loop freezes Studio and can drop the MCP connection."
         )
-    if not has_wait and _creates_in_loop(code):
+    if not has_wait and _creates_in_loop(code, _stripped=stripped):
         return (
             "This loop creates instances without task.wait(). Split the work into chunks, "
             "parent each chunk's instances one at a time, and call task.wait() once per chunk."
@@ -448,7 +463,8 @@ end
 local function __rbxmcp_body()
 {body}
 end
-local __ok, __res = xpcall(__rbxmcp_body, debug.traceback)
+local __packed = table.pack(xpcall(__rbxmcp_body, debug.traceback))
+local __ok = __packed[1]
 if __rec ~= nil then
     pcall(function()
         __chs:FinishRecording(
@@ -458,9 +474,9 @@ if __rec ~= nil then
     end)
 end
 if not __ok then
-    error(__res, 0)
+    error(__packed[2], 0)
 end
-return __res
+return table.unpack(__packed, 2, __packed.n)
 """.strip()
 
 
@@ -482,14 +498,22 @@ return HttpService:JSONEncode({{ ok = true, path = full }})
     return wrap_undo_recording(body, undo_name)
 
 
-def apply_chunk(specs: list[dict[str, Any]], *, undo_name: str | None = None) -> str:
-    """One yielding program that creates or updates a small batch of instances.
+def apply_chunk(
+    specs: list[dict[str, Any]],
+    *,
+    chunk_size: int = 50,
+    undo_name: str | None = None,
+) -> str:
+    """One yielding program that creates or updates a batch of instances.
 
     Each spec is ``{"parent", "name", "class_name", "properties", "attributes", "tags"}``.
     ``parent`` is a tree path without the ``game.`` prefix, or ``"Workspace"``.
+    Yields with ``task.wait()`` every ``chunk_size`` instances and once at the end.
     """
     if not specs:
         raise EditError("apply_chunk needs at least one instance")
+    if chunk_size < 1:
+        raise EditError("chunk_size must be at least 1")
     rendered = ",\n".join(_spec_table(spec) for spec in specs)
     body = f"""
 {_HELPERS}
@@ -525,8 +549,11 @@ local specs = {{
 {rendered}
 }}
 local made = {{}}
-for _, spec in ipairs(specs) do
+for idx, spec in ipairs(specs) do
     table.insert(made, apply(spec))
+    if idx % {int(chunk_size)} == 0 then
+        task.wait()
+    end
 end
 task.wait()
 return HttpService:JSONEncode({{ ok = true, paths = made }})

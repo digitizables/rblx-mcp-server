@@ -9,7 +9,15 @@ from rbx_mcp_server.errors import EditError, TimeoutError
 from rbx_mcp_server.parsers import extract_json, parse_job
 from rbx_mcp_server.session import Session
 
-_ASYNC_TOOLS = {"generate_mesh", "generate_material", "generate_procedural_model"}
+_ASYNC_TOOLS = {
+    "generate_mesh",
+    "generate_material",
+    "generate_procedural_model",
+    "generate_texture",
+    "generate_scene",
+    "generate_avatar",
+    "auto_setup_avatar",
+}
 
 
 class AssetService:
@@ -72,8 +80,127 @@ class AssetService:
             timeout=timeout,
         )
 
-    def generate_mesh(self, prompt: str, *, wait: bool = False, timeout: float = 600, **kwargs: Any) -> Any:
-        return self._generate("generate_mesh", {"textPrompt": prompt, **kwargs}, wait=wait, timeout=timeout)
+    def generate_mesh(
+        self,
+        prompt: str | None = None,
+        *,
+        wait: bool = False,
+        timeout: float = 600,
+        **kwargs: Any,
+    ) -> Any:
+        args: dict[str, Any] = {**kwargs}
+        if prompt is not None:
+            args["textPrompt"] = prompt
+        return self._generate("generate_mesh", args, wait=wait, timeout=timeout)
+
+    def generate_texture(
+        self,
+        prompt: str | None = None,
+        *,
+        instance_path: str | None = None,
+        hint_image: str | None = None,
+        keep_existing_uv: bool | None = None,
+        model: str | None = None,
+        wait: bool = False,
+        timeout: float = 300,
+    ) -> Any:
+        args: dict[str, Any] = {
+            "textPrompt": prompt,
+            "instance_path": instance_path,
+            "hintImage": hint_image,
+            "keepExistingUv": keep_existing_uv,
+            "model": model,
+        }
+        return self._generate("generate_texture", args, wait=wait, timeout=timeout)
+
+    def generate_scene(
+        self,
+        prompt: str | None = None,
+        *,
+        images: list[Any] | None = None,
+        bounding_box_position: dict[str, Any] | None = None,
+        bounding_box_size: dict[str, Any] | None = None,
+        use_mesh_gen: bool | None = None,
+        wait: bool = False,
+        timeout: float = 300,
+    ) -> Any:
+        args: dict[str, Any] = {
+            "textPrompt": prompt,
+            "images": images,
+            "boundingBoxPosition": bounding_box_position,
+            "boundingBoxSize": bounding_box_size,
+            "useMeshGen": use_mesh_gen,
+        }
+        return self._generate("generate_scene", args, wait=wait, timeout=timeout)
+
+    def generate_avatar(
+        self,
+        prompt: str,
+        *,
+        avatar_name: str | None = None,
+        attached_image_uri: str | None = None,
+        pipeline_name: str | None = None,
+        dynamic_head: bool | None = None,
+        r15_plus: bool | None = None,
+        wait: bool = False,
+        timeout: float = 420,
+    ) -> Any:
+        args: dict[str, Any] = {
+            "textPrompt": prompt,
+            "avatarName": avatar_name,
+            "attachedImageUri": attached_image_uri,
+            "pipelineName": pipeline_name,
+            "dynamicHead": dynamic_head,
+            "r15Plus": r15_plus,
+        }
+        return self._generate("generate_avatar", args, wait=wait, timeout=timeout)
+
+    def generate_animation(
+        self,
+        *,
+        prompt: str | None = None,
+        input_asset_id: str | None = None,
+        duration: float | None = None,
+        timeout: float = 300,
+    ) -> Any:
+        args: dict[str, Any] = {
+            "textPrompt": prompt,
+            "inputAssetId": input_asset_id,
+            "duration": duration,
+        }
+        result = self.session.call("generate_animation", args, datamodel="Edit", timeout=timeout)
+        parsed = extract_json(result.text)
+        return parsed if parsed is not None else result.text
+
+    def segment_mesh(
+        self,
+        parts: list[str],
+        *,
+        instance_path: str | None = None,
+        timeout: float = 300,
+    ) -> Any:
+        args: dict[str, Any] = {"parts": parts, "instance_path": instance_path}
+        result = self.session.call("segment_mesh", args, timeout=timeout)
+        parsed = extract_json(result.text)
+        return parsed if parsed is not None else result.text
+
+    def auto_setup_avatar(
+        self,
+        *,
+        instance_path: str | None = None,
+        setup_type: str | None = None,
+        r15_plus: bool | None = None,
+        wait: bool = False,
+        timeout: float = 420,
+        **kwargs: Any,
+    ) -> Any:
+        args: dict[str, Any] = {
+            "instance_path": instance_path,
+            "setup_type": setup_type,
+            "r15_plus": r15_plus,
+            **kwargs,
+        }
+        return self._generate("auto_setup_avatar", args, wait=wait, timeout=timeout)
 
     def wait_job(self, job_id: str, *, timeout: float = 600) -> dict:
         """Poll wait_job_finished until the job ends or ``timeout`` seconds pass.

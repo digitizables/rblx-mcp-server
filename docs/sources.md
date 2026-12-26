@@ -26,7 +26,9 @@ Assistant guide, build-with-assistant, StudioTestService, and the DevForum posts
 
 ## Live schema refresh (2026-12-26)
 
-On 2026-12-26 the catalog was synced against the live Studio MCP tool schemas (49 tools including `get_best_practices`, `get_permissions`, `request_permission_change`, `list_place`, `open_place`, `close_place`, `list_plugin_guis`, `capture_plugin_gui`, `generate_animation`, `generate_avatar`, and the renamed `list_roblox_skills` / `get_roblox_skill`). Legacy skill tool names remain mapped in `TOOL_ALIASES`.
+On 2026-12-26 the catalog and service wrappers were audited against all 49 live Studio MCP tool schemas (including `get_best_practices`, `get_permissions`, `request_permission_change`, `list_place`, `open_place`, `close_place`, `list_plugin_guis`, `capture_plugin_gui`, `generate_animation` requiring `datamodel_type="Edit"`, `generate_avatar`, `user_keyboard_input`/`user_mouse_input` supporting `Edit` + `plugin_gui_id`, `async=true` on `generate_scene`/`generate_texture`/`generate_avatar`/`auto_setup_avatar`, `open_cloud_invoke` `bodyEncoding="multipart"` and WAF 403 error code `9009`, `search_asset` `minPriceCents`/`maxPriceCents`/`priceFilter`, `http_get` `return_full`, and the renamed `list_roblox_skills` / `get_roblox_skill`). Legacy skill tool names remain mapped in `TOOL_ALIASES`.
+
+DevForum updates reviewed on 2026-12-26 also covered Headless Roblox Studio MCP (Early Access, `--headless`), expanded legacy Open Cloud scopes (e.g., badges) with live MCP permission updates, and the built-in `rbx-ugc-validation` skill.
 
 The launcher observed on Windows was `%LOCALAPPDATA%\Roblox\mcp.bat` (`StudioMCP.exe`). On macOS, Studio ships `/Applications/RobloxStudio.app/Contents/MacOS/StudioMCP`. Both speak newline-delimited JSON. `Content-Length` framing is still accepted.
 

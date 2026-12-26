@@ -33,7 +33,14 @@ class DocsService:
             payload["results"] = payload["results"][:limit]
         return payload
 
-    def read(self, url: str, *, query: str | None = None, context_lines: int | None = None) -> str:
+    def read(
+        self,
+        url: str,
+        *,
+        query: str | None = None,
+        context_lines: int | None = None,
+        return_full: bool | None = None,
+    ) -> str:
         """Read one docs page. ``url`` must already be an allowed http_get URL."""
         if not url.endswith(".md") and not url.endswith("llms.txt"):
             if url.startswith(_DOCS):
@@ -45,7 +52,12 @@ class DocsService:
                 return response.read().decode("utf-8", errors="replace")
         result = self.session.call(
             "http_get",
-            {"url": url, "query": query, "context_lines": context_lines},
+            {
+                "url": url,
+                "query": query,
+                "context_lines": context_lines,
+                "return_full": return_full,
+            },
         )
         return result.text
 

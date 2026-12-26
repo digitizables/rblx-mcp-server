@@ -54,6 +54,91 @@ def default_command() -> list[str]:
     )
 
 
+def find_studio_binary() -> Path:
+    """Locate the Roblox Studio executable for headless launches."""
+    override = os.environ.get("RBXMCP_STUDIO_BINARY")
+    if override:
+        path = Path(override)
+        if not path.is_file():
+            raise StudioConnectionError(f"RBXMCP_STUDIO_BINARY points to missing file: {path}")
+        return path
+    if os.name == "nt":
+        local = os.environ.get("LOCALAPPDATA")
+        if not local:
+            raise StudioConnectionError("LOCALAPPDATA is not set, so RobloxStudioBeta.exe cannot be found.")
+        versions_dir = Path(local) / "Roblox" / "Versions"
+        candidates = list(versions_dir.glob("version-*/RobloxStudioBeta.exe")) if versions_dir.is_dir() else []
+        if not candidates:
+            raise StudioConnectionError(
+                f"RobloxStudioBeta.exe not found under {versions_dir}. Install Roblox Studio or set RBXMCP_STUDIO_BINARY."
+            )
+        return max(candidates, key=lambda p: p.stat().st_mtime)
+    if sys.platform == "darwin":
+        candidates = [Path("/Applications/RobloxStudio.app/Contents/MacOS/RobloxStudio")]
+        try:
+            candidates.append(Path.home() / "Applications" / "RobloxStudio.app" / "Contents/MacOS/RobloxStudio")
+        except RuntimeError:
+            pass
+        for path in candidates:
+            if path.is_file():
+                return path
+        raise StudioConnectionError(
+            "RobloxStudio binary not found in /Applications/RobloxStudio.app/Contents/MacOS/RobloxStudio. "
+            "Install Roblox Studio or set RBXMCP_STUDIO_BINARY."
+        )
+    raise StudioConnectionError(
+        f"Unsupported platform {sys.platform!r} for auto-detecting Roblox Studio. Set RBXMCP_STUDIO_BINARY."
+    )
+
+
+def headless_command(
+    *,
+    place_id: int | str | None = None,
+    file_path: str | Path | None = None,
+    extra_args: list[str] | None = None,
+    binary: str | Path | None = None,
+) -> list[str]:
+    """Build the command line for launching Roblox Studio in headless mode."""
+    if place_id is not None and file_path is not None:
+        raise ValueError("Pass either place_id or file_path to headless_command, not both.")
+    exe = Path(binary) if binary is not None else find_studio_binary()
+    cmd = [str(exe), "--headless"]
+    if place_id is not None:
+        cmd.extend(["-placeId", str(place_id)])
+    elif file_path is not None:
+        cmd.extend(["-localPlaceFile", str(Path(file_path))])
+    if extra_args:
+        cmd.extend(extra_args)
+    return cmd
+
+
+def launch_headless(
+    *,
+    place_id: int | str | None = None,
+    file_path: str | Path | None = None,
+    extra_args: list[str] | None = None,
+    binary: str | Path | None = None,
+) -> subprocess.Popen[bytes]:
+    """Start a background Headless Roblox Studio process and return its Popen."""
+    cmd = headless_command(
+        place_id=place_id,
+        file_path=file_path,
+        extra_args=extra_args,
+        binary=binary,
+    )
+    popen_kwargs: dict = {
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+    }
+    if os.name == "nt":
+        popen_kwargs["creationflags"] = _CREATE_NO_WINDOW
+    try:
+        return subprocess.Popen(cmd, **popen_kwargs)
+    except OSError as exc:
+        raise StudioConnectionError(f"Could not start Headless Roblox Studio: {exc}") from exc
+
+
 class StdioTransport:
     """One StudioMCP.exe process, one in-flight request at a time per id."""
 
@@ -133,17 +218,20 @@ class StdioTransport:
         if proc is None:
             return
         if proc.poll() is None:
-            proc.terminate()
-            try:
-                proc.wait(timeout=2)
-            except subprocess.TimeoutExpired:
-                proc.kill()
             if os.name == "nt":
+                # Kill the process tree while cmd.exe is still alive so child StudioMCP.exe exits too.
                 subprocess.run(
                     ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
                     capture_output=True,
                     check=False,
+                    creationflags=_CREATE_NO_WINDOW,
                 )
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
         self._fail_all(StudioConnectionError("Studio MCP transport closed"))
 
     def stderr_tail(self) -> str:

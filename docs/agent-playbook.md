@@ -11,7 +11,7 @@ Use this order. It matches `python -m rbx_mcp_server steps` and the constraints 
 7. Screenshot for a still. Record video only when the question is motion, timing, stutter, or flicker. Video is Client-only and is heavier than a screenshot.
 8. Stop before the next edit. Instances created during play are gone after stop. StarterPlayer, StarterGui, and StarterPack are copied at runtime. Change the starter, not the copy inside the player.
 9. Save only when the person asked. `agent.save()` never publishes. If status is `NeedsUserAction`, stop and tell the person. If notes fail to save, do not save again just to retry the notes.
-10. For Open Cloud, call `agent.cloud.invoke` with a path such as `/cloud/v2/universes/123`. Use `agent.cloud.get_permissions()` to inspect granted scopes and `agent.cloud.request_permission_change(...)` to prompt the user in Studio when a scope is missing. A 403 means the scope is off in Assistant → MCP Permissions. Unpublished places cannot use Open Cloud.
+10. For Open Cloud, call `agent.cloud.invoke` with a path such as `/cloud/v2/universes/123`. Pass `body_encoding="multipart"` (and optional `files`) for multipart/form-data endpoints such as developer products, game passes, or asset uploads. Use `agent.cloud.get_permissions()` to inspect granted scopes and `agent.cloud.request_permission_change(...)` to prompt the user in Studio when a scope is missing. A 403 means the scope is off in Assistant → MCP Permissions (except error code `9009` / `"WAF Blocked Request"`, which is a request-level block). Unpublished places cannot use Open Cloud.
 
 ## Path dialects
 
@@ -56,11 +56,11 @@ Default playtest latency is 0. With `StreamingEnabled`, the client receives a su
 
 `TeleportService:TeleportAsync` works in a Studio playtest inside the same experience without publishing. `TeleportService:Teleport` does not.
 
-Keyboard, mouse, and `character_navigation` require Client and a running playtest. `InputService` does not start play for you when nothing is playing. Speed is clamped to 0.1–10.
+Keyboard, mouse, and `character_navigation` require Client and a running playtest for viewport input. `user_keyboard_input` and `user_mouse_input` also accept `Edit` mode and `plugin_gui_id` (from `list_plugin_guis`) to drive Studio or plugin windows without starting play (`instance_path` is not supported with `plugin_gui_id`). `character_navigation` speed is clamped to 0.1–10.
 
 ## Assets
 
-Long generations (`generate_mesh`, `generate_material`, `generate_procedural_model`) are sent with `async=true`. Poll with `assets.wait_job`. Each `wait_job_finished` call is capped around 45 seconds for an external client, so the helper loops. `generate_scene` has no async flag on this build. Give that call a long timeout through `agent.call`.
+Long generations (`generate_mesh`, `generate_material`, `generate_procedural_model`, `generate_texture`, `generate_scene`, `generate_avatar`, `auto_setup_avatar`) are sent with `async=true`. Poll with `assets.wait_job`. Each `wait_job_finished` call is capped around 45 seconds for an external client, so the helper loops.
 
 `generate_procedural_model` inserts the model itself. `generate_material` does not assign the variant. Read the base material and the variant name, then set both on the part. `auto_setup_avatar` commonly takes 3–5 minutes. Do not set Selection with `execute_luau` to aim that tool. Call it with `timeout=420`.
 

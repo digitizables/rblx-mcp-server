@@ -24,11 +24,16 @@ RightShift LeftShift RightControl LeftControl RightAlt LeftAlt RightMeta
 LeftMeta LeftSuper RightSuper Mode Compose Help Print SysReq Break Menu Power
 Euro Undo ButtonX ButtonY ButtonA ButtonB ButtonR1 ButtonL1 ButtonR2 ButtonL2
 ButtonR3 ButtonL3 ButtonStart ButtonSelect DPadLeft DPadRight DPadUp DPadDown
-Thumbstick1 Thumbstick2 MouseLeftButton MouseRightButton MouseMiddleButton
-MouseBackButton
+Thumbstick1 Thumbstick2 Thumbstick1Up Thumbstick1Down Thumbstick1Left
+Thumbstick1Right Thumbstick2Up Thumbstick2Down Thumbstick2Left Thumbstick2Right
+MouseLeftButton MouseRightButton MouseMiddleButton MouseBackButton MouseNoButton
+MouseX MouseY MousePosition TouchPosition MouseWheel TrackpadPan TrackpadPinch
+MouseDelta TouchDelta TouchPinch ButtonCenter ButtonBack ButtonUp ButtonDown
+ButtonLeft ButtonRight RotationRate PitchRate YawRate RollRate
+LinearAcceleration Gravity PitchTilt RollTilt SpatialOrientation
 """.split()
 
-KEY_CODES = frozenset(_NAMES)
+KEY_CODES = frozenset(_NAMES) | frozenset(f"World{i}" for i in range(96))
 
 KEYBOARD_ACTIONS = frozenset({"keyDown", "keyUp", "keyPress", "textInput", "wait"})
 MOUSE_ACTIONS = frozenset(

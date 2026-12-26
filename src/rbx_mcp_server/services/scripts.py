@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from rbx_mcp_server.errors import EditError
-from rbx_mcp_server.luau_gen import ensure_folders
+from rbx_mcp_server.luau_gen import _HELPERS, ensure_folders, luau_string
 from rbx_mcp_server.parsers import parse_script_read
 from rbx_mcp_server.paths import (
     SCRIPT_CLASSES,
@@ -11,9 +13,13 @@ from rbx_mcp_server.paths import (
     recommend_script_class,
     script_tool_path,
     segments,
+    strip_game,
 )
 from rbx_mcp_server.results import ScriptDocument, ScriptWriteResult
 from rbx_mcp_server.session import Session
+
+RUN_CONTEXTS = frozenset({"Legacy", "Server", "Client"})
+_UNSET: Any = object()
 
 
 class ScriptService:
@@ -50,16 +56,32 @@ class ScriptService:
         result = self.session.call("script_search", {"keywords": keywords})
         return result.text
 
-    def write(self, path: str, source: str, *, class_name: str | None = None) -> ScriptWriteResult:
+    def write(
+        self,
+        path: str,
+        source: str,
+        *,
+        class_name: str | None = None,
+        run_context: str | None = None,
+        existing_source: Any = _UNSET,
+        ensure_edit: bool = True,
+    ) -> ScriptWriteResult:
         """Create a script or replace its whole source.
 
         ``class_name`` is required when the script does not exist, unless you
         pass ``"auto"`` and want the location rule from the scripting guide.
+        ``run_context`` (``Legacy``, ``Server``, or ``Client``) sets
+        ``Script.RunContext`` after creation/update when provided.
         """
+        if run_context is not None and run_context not in RUN_CONTEXTS:
+            raise EditError(
+                f"run_context must be one of {sorted(RUN_CONTEXTS)}, not {run_context!r}."
+            )
         target = script_tool_path(path)
         source = source.replace("\r\n", "\n").replace("\r", "\n")
-        self._ensure_edit_mode()
-        existing = self._existing_source(target)
+        if ensure_edit:
+            self._ensure_edit_mode()
+        existing = self._existing_source(target) if existing_source is _UNSET else existing_source
         if existing is None:
             self._ensure_parent_folders(target)
             chosen, note = _resolve_class(target, class_name)
@@ -71,11 +93,17 @@ class ScriptService:
                     "edits": [{"old_string": "", "new_string": source}],
                 },
             )
+            if run_context is not None:
+                self._set_run_context(target, run_context)
             self.session.context.remember_script(target, source)
             return ScriptWriteResult(path=target, created=True, unchanged=False, class_name=chosen, note=note)
         if existing == source:
+            if run_context is not None:
+                self._set_run_context(target, run_context)
             return ScriptWriteResult(path=target, created=False, unchanged=True, class_name=class_name, note="source already matches")
         self._replace_all(target, existing, source)
+        if run_context is not None:
+            self._set_run_context(target, run_context)
         self.session.context.remember_script(target, source)
         return ScriptWriteResult(path=target, created=False, unchanged=False, class_name=class_name)
 
@@ -88,28 +116,55 @@ class ScriptService:
         replace_all: bool = False,
     ) -> ScriptWriteResult:
         """Replace an exact snippet. Refuses an ambiguous match before calling Studio."""
-        if old == "":
-            raise EditError("old text is empty. Use write() to create a script or replace the whole source.")
-        if old == new:
-            raise EditError("old and new text are the same, so multi_edit would reject the edit.")
+        return self.multi_replace(
+            path,
+            [{"old": old, "new": new, "replace_all": replace_all}],
+        )
+
+    def multi_replace(self, path: str, edits: list[dict[str, Any]]) -> ScriptWriteResult:
+        """Apply one or more exact snippet replacements in a single atomic multi_edit call."""
+        if not edits:
+            raise EditError("edits must contain at least one replacement.")
+        validated: list[tuple[str, str, bool]] = []
+        for idx, edit in enumerate(edits, start=1):
+            if not isinstance(edit, dict):
+                raise EditError(f"edits[{idx}] must be an object with 'old' and 'new'.")
+            old = edit.get("old")
+            new = edit.get("new")
+            replace_all = bool(edit.get("replace_all", False))
+            if not isinstance(old, str) or old == "":
+                raise EditError("old text is empty. Use write() to create a script or replace the whole source.")
+            if not isinstance(new, str):
+                raise EditError(f"edits[{idx}].new must be a string.")
+            if old == new:
+                raise EditError("old and new text are the same, so multi_edit would reject the edit.")
+            validated.append((old, new, replace_all))
         target = script_tool_path(path)
         self._ensure_edit_mode()
         document = self.read(target)
-        count = document.source.count(old)
-        if count == 0:
-            crlf = document.source.replace("\n", "\r\n")
-            if old in crlf:
-                old = old.replace("\n", "\r\n")
-                count = crlf.count(old)
-        if count == 0:
-            raise EditError(f"{old!r} was not found in {target}. Read the script and copy the snippet exactly, including whitespace.")
-        if count > 1 and not replace_all:
-            raise EditError(
-                f"{old!r} appears {count} times in {target}. Pass replace_all=True or include more surrounding lines."
-            )
+        payload_edits: list[dict[str, Any]] = []
+        crlf_source: str | None = None
+        for old, new, replace_all in validated:
+            count = document.source.count(old)
+            actual_old = old
+            if count == 0:
+                if crlf_source is None:
+                    crlf_source = document.source.replace("\n", "\r\n")
+                if old in crlf_source:
+                    actual_old = old.replace("\n", "\r\n")
+                    count = crlf_source.count(actual_old)
+            if count == 0:
+                raise EditError(
+                    f"{old!r} was not found in {target}. Read the script and copy the snippet exactly, including whitespace."
+                )
+            if count > 1 and not replace_all:
+                raise EditError(
+                    f"{old!r} appears {count} times in {target}. Pass replace_all=True or include more surrounding lines."
+                )
+            payload_edits.append({"old_string": actual_old, "new_string": new, "replace_all": replace_all})
         self.session.call(
             "multi_edit",
-            {"file_path": target, "edits": [{"old_string": old, "new_string": new, "replace_all": replace_all}]},
+            {"file_path": target, "edits": payload_edits},
         )
         self.session.context.forget_script(target)
         return ScriptWriteResult(path=target, created=False, unchanged=False, class_name=None)
@@ -164,6 +219,23 @@ class ScriptService:
             return
         # The service itself must already exist. Create only the folders under it.
         code = ensure_folders(parts)
+        from rbx_mcp_server.services.luau import LuauService
+
+        LuauService(self.session).run(code, datamodel="Edit", allow_unyielding=True)
+
+    def _set_run_context(self, target: str, run_context: str) -> None:
+        code = f"""
+{_HELPERS}
+local inst = resolve({luau_string(strip_game(target))})
+if inst == nil then
+    error("Script not found for RunContext update: " .. {luau_string(target)})
+end
+if not inst:IsA("Script") then
+    error("RunContext can only be set on a Script, not " .. inst.ClassName)
+end
+inst.RunContext = Enum.RunContext.{run_context}
+return tostring(inst.RunContext)
+""".strip()
         from rbx_mcp_server.services.luau import LuauService
 
         LuauService(self.session).run(code, datamodel="Edit", allow_unyielding=True)

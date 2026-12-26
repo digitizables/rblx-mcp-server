@@ -148,8 +148,9 @@ class DataModelService:
             raise EditError("chunk_size must be from 1 to 200. Smaller chunks keep Studio responsive.")
         target_dm = datamodel or "Edit"
         recording = undo_name if target_dm == "Edit" else None
+        rpc_batch_size = max(chunk_size, 200)
         made: list[str] = []
-        for batch in chunked(specs, chunk_size):
+        for batch in chunked(specs, rpc_batch_size):
             normalized = []
             for spec in batch:
                 item = dict(spec)
@@ -157,7 +158,7 @@ class DataModelService:
                     item["parent"] = tree_path(str(item["parent"]))
                 normalized.append(item)
             payload = LuauService(self.session).run_json(
-                apply_chunk(normalized, undo_name=recording),
+                apply_chunk(normalized, chunk_size=chunk_size, undo_name=recording),
                 datamodel=target_dm,
                 allow_unyielding=True,
             )

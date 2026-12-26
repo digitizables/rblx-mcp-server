@@ -38,16 +38,22 @@ Observed against Studio MCP (initial probe `2026-11-23`, refreshed against live 
 
 - `generate_material` does not apply the result. Set `Material` to the base material and `MaterialVariant` to the variant name.
 - `generate_procedural_model` inserts itself. `wait=False` by default. Poll `wait_job` when you need the instance.
-- `generate_scene` is not given the async flag. Call it with a long timeout.
-- There is no dedicated `auto_setup_avatar` wrapper. Use `agent.call("auto_setup_avatar", {...}, timeout=420)`. Do not set Selection from Luau for that tool.
+- `generate_scene`, `generate_texture`, `generate_avatar`, and `auto_setup_avatar` all support `async=true` and `wait_job_finished` polling on current Studio builds.
+- There is no dedicated `auto_setup_avatar` high-level MCP `asset_generate` kind yet; call `agent.assets.auto_setup_avatar(...)` or `agent.call("auto_setup_avatar", {...}, timeout=420)`. Do not set Selection from Luau for that tool.
 - `maxTriangles` on mesh generation is 12 to 20000. Explicit part names cap at 8. `segment_mesh` splits into at most 5 parts and does not delete the source.
+
+## Headless Studio (Early Access)
+
+- Roblox Studio supports `--headless` mode (`-placeId <id>` or `-localPlaceFile <path>`) via `rbx-mcp-server headless`, `place_manage` (`action="launch_headless"`), or `transport.launch_headless()`.
+- Headless mode skips rendering the full Studio UI, lowering CPU/memory for parallel AI workflows.
+- Headless screenshot captures can differ slightly in lighting, bloom, ambient occlusion, or anti-aliasing compared to full-UI Studio.
 
 ## Saves, cloud, and safety
 
 - `save_place` statuses: `Saved`, `NotNeeded`, `NeedsUserAction`, `Busy`, `Failed`. The facade retries `Busy` once. It never publishes.
 - First save of a place that has never been saved needs the user.
 - If `notesSaved` is false, do not call save again only to retry the notes.
-- Open Cloud endpoint is a path under `https://apis.roblox.com`, never a full URL, and this client never sees the token. 401 is retried once. 403 becomes `PermissionDenied`.
+- Open Cloud endpoint is a path under `https://apis.roblox.com`, never a full URL, and this client never sees the token. Pass `body_encoding="multipart"` (and optional `files`) for multipart/form-data endpoints (e.g. developer products, game passes, asset uploads). HTTP 401 status is retried once. HTTP 403 becomes `PermissionDenied`, except error code `9009` / `"WAF Blocked Request"`, which is a request-level block rather than a missing permission.
 - High-risk scopes and paths are refused unless `allow_high_risk=True`. That includes DELETE, publish, bans, secrets, developer products, game passes, data-store writes, memory-store scopes (including reads, because the prefix matches), and messaging publish.
 - Uploads only succeed from folders the user approved. Do not move files into those folders on the user's behalf.
 - DataStoreService and MemoryStoreService inside `execute_luau` are live when the scopes are enabled. They are not a local sandbox.

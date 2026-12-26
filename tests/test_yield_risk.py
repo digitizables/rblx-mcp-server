@@ -76,6 +76,10 @@ local p = Instance.new("Part")
         code = "for i = 1, 500 do Instance.new('Part').Parent = workspace if i % 50 == 0 then task.wait() end end"
         self.assertIsNone(yield_risk(code))
 
+    def test_task_wait_in_comment_or_string_does_not_clear_it(self) -> None:
+        self.assertIsNotNone(yield_risk("-- TODO: add task.wait()\nwhile true do end"))
+        self.assertIsNotNone(yield_risk('local msg = "task.wait"\nwhile true do end'))
+
 
 if __name__ == "__main__":
     unittest.main()

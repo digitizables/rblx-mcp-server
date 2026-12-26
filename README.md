@@ -54,6 +54,7 @@ CLI commands:
 | `catalog` | Prints the static tool catalog. Does not connect. |
 | `steps` | Prints the recommended agent loop. Does not connect. |
 | `mcp [--tools GROUPS] [--studio-name NAME]` | Serves RbxMCP's tools, resources, and prompts over stdio. |
+| `headless [--place-id ID \| --file PATH]` | Launches Headless Roblox Studio (`--headless`, Early Access) in the background. |
 
 ## Use it as an MCP server
 
@@ -96,7 +97,7 @@ Enable optional tool groups with `--tools` (or `RBXMCP_TOOLS`):
 | `studio_status`, `select_studio` | List open Studio windows, play mode, tool coverage, and switch active window |
 | `tree`, `inspect` | Read the instance tree (or `overview=true` for all focus services) and inspect properties |
 | `script_read`, `script_search` | Read scripts; fuzzy name find or source grep (with Luau pattern escaping) |
-| `script_write`, `script_replace` | Write or patch scripts; stops a running playtest first |
+| `script_write`, `script_replace` | Write scripts (with optional `run_context`) or apply single/atomic multi-hunk patches; stops a running playtest first |
 | `apply_instances`, `destroy` | Undo-wrapped, yielding instance creation/updates (properties, attributes, tags) and safe delete |
 | `luau` | Run Luau with main-thread yield-risk protection and optional `undo_name` |
 | `playtest`, `play`, `console`, `screenshot` | Playtest with probes & evidence JSON, manual play toggle, anchored Output delta, viewport capture |
@@ -107,10 +108,10 @@ Enable optional tool groups with `--tools` (or `RBXMCP_TOOLS`):
 
 ### Optional tool groups
 
-- **`cloud`**: `open_cloud` (`invoke`, `get_permissions`, `request_permission_change`, with high-risk scope/DELETE/publish guard)
-- **`assets`**: `asset_search`, `asset_insert`, `asset_generate` (async with `wait_job` polling)
-- **`input`**: `input_sim` (`press`, `type_text`, `click`, `walk_to` during Client playtest)
-- **`places`**: `place_manage` (`list`, `open`, `close`, `save` — `close` and `save` require `confirm=true`)
+- **`cloud`**: `open_cloud` (`invoke` with optional `body_encoding="multipart"` and `files`, `get_permissions`, `request_permission_change`, with high-risk scope/DELETE/publish guard and WAF 403 handling)
+- **`assets`**: `asset_search` (live `priceFilter`/`minPriceCents`/`maxPriceCents`/group/tag/facet filters), `asset_insert`, `asset_generate` (`material`, `mesh`, `procedural_model`, `texture`, `scene`, `avatar` async with `wait_job` polling, plus `animation` in Edit mode)
+- **`input`**: `input_sim` (`press`, `type_text`, `click`, `move_to`, `scroll`, `walk_to`, `list_plugin_guis`, `capture_plugin_gui` — supports `plugin_gui_id` in Edit or Play mode)
+- **`places`**: `place_manage` (`list`, `open`, `close`, `save`, `launch_headless` — `close`, `save`, and `launch_headless` require `confirm=true`)
 - **`plugins`**: dynamically exposes installed `roblox_studio_plugin_host` plugins as `plugin_<id>_<command>`
 
 ### Resources & Prompts
@@ -126,6 +127,7 @@ Enable optional tool groups with `--tools` (or `RBXMCP_TOOLS`):
 | `RBXMCP_STUDIO_NAME` | Auto-select Studio whose name contains this text (legacy fallback: `ROBLOX_STUDIO_NAME`) |
 | `RBXMCP_ARTIFACTS` | Screenshot output folder (legacy fallback: `ROBLOX_STUDIO_ARTIFACTS`) |
 | `RBXMCP_STUDIO_MCP_CMD` | Custom Studio MCP launcher command |
+| `RBXMCP_STUDIO_BINARY` | Custom Roblox Studio executable path for `headless` launches |
 | `RBXMCP_CONFIRM` | Set to `1` to allow mutating examples/plugin commands (legacy fallback: `ROBLOX_STUDIO_CONFIRM`) |
 | `ROJO_PROJECT_DIR` | Default project directory for `rojo_sync` |
 

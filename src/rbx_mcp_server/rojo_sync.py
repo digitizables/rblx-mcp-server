@@ -11,6 +11,7 @@ of the same project and refuses to write unless forced.
 
 from __future__ import annotations
 
+import inspect
 import json
 import shutil
 import subprocess
@@ -277,6 +278,77 @@ def _normalize(text: str) -> str:
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
+def _project_serve_port(project_dir: Path, project_file: str) -> int:
+    path = project_dir / project_file
+    if not path.is_file():
+        return ROJO_SERVE_PORT
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return ROJO_SERVE_PORT
+    port = data.get("servePort") if isinstance(data, dict) else None
+    if isinstance(port, int) and not isinstance(port, bool) and 1 <= port <= 65535:
+        return port
+    return ROJO_SERVE_PORT
+
+
+def _meta_run_context(file: Path) -> str | None:
+    """Read optional properties.RunContext from a sibling Rojo .meta.json file."""
+    candidates: list[Path] = []
+    if file.name in ("init.luau", "init.lua", "init.server.luau", "init.server.lua"):
+        candidates.append(file.parent / "init.meta.json")
+    stem = file.name
+    for suffix in (".server.luau", ".server.lua", ".client.luau", ".client.lua", ".luau", ".lua"):
+        if stem.endswith(suffix):
+            candidates.append(file.with_name(stem[: -len(suffix)] + ".meta.json"))
+            break
+    for meta_path in candidates:
+        if not meta_path.is_file():
+            continue
+        try:
+            data = json.loads(meta_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        props = data.get("properties") if isinstance(data, dict) else None
+        rc = props.get("RunContext") if isinstance(props, dict) else None
+        if isinstance(rc, str):
+            rc_name = rc.removeprefix("Enum.RunContext.")
+            if rc_name in ("Legacy", "Server", "Client"):
+                return rc_name
+        elif isinstance(rc, dict) and isinstance(rc.get("Enum"), str):
+            rc_name = rc["Enum"].removeprefix("Enum.RunContext.")
+            if rc_name in ("Legacy", "Server", "Client"):
+                return rc_name
+    return None
+
+
+def _probe_serve(serve_probe: Any, port: int) -> str | None:
+    if not serve_probe:
+        return None
+    try:
+        sig = inspect.signature(serve_probe)
+    except (TypeError, ValueError):
+        return serve_probe()
+    if "port" in sig.parameters or any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+    ):
+        return serve_probe(port=port)
+    return serve_probe()
+
+
+def _write_accepts(write_fn: Any) -> tuple[bool, bool, bool]:
+    try:
+        params = inspect.signature(write_fn).parameters
+    except (TypeError, ValueError):
+        return False, False, False
+    has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+    return (
+        has_var_kw or "existing_source" in params,
+        has_var_kw or "ensure_edit" in params,
+        has_var_kw or "run_context" in params,
+    )
+
+
 def sync(
     agent: Any,
     project_dir: Path,
@@ -305,14 +377,24 @@ def sync(
     roots = managed_roots(tree)
     report = SyncReport(dry_run=dry_run)
 
-    served = serve_probe() if serve_probe else None
+    serve_port = _project_serve_port(project_dir, project_file)
+    served = _probe_serve(serve_probe, serve_port)
     if served is not None and served == str(tree.get("name") or ""):
-        note = (f"rojo serve is serving project '{served}' on port {ROJO_SERVE_PORT} and already syncs it. "
+        note = (f"rojo serve is serving project '{served}' on port {serve_port} and already syncs it. "
                 "Use one writer; pass force to write anyway.")
         if not dry_run and not force:
             report.errors.append(note)
             return report
         report.warnings.append(note)
+
+    if not dry_run and rows:
+        playtest = getattr(agent, "playtest", None)
+        if playtest is not None and hasattr(playtest, "state") and hasattr(playtest, "stop"):
+            try:
+                if playtest.state().playing:
+                    playtest.stop()
+            except Exception:
+                pass
 
     query = studio_scripts_luau(roots, [row.path for row in rows])
     existing_raw = agent.luau.run_json(query, datamodel="Edit", allow_unyielding=True) if rows or roots else {}
@@ -331,6 +413,7 @@ def sync(
             studio[key] = str(entry)
     wanted = {row.path for row in rows}
 
+    accepts_existing, accepts_ensure_edit, accepts_run_context = _write_accepts(agent.scripts.write)
     total = len(rows)
     for index, row in enumerate(rows, start=1):
         if progress is not None:
@@ -355,7 +438,19 @@ def sync(
             if current_class is not None and row.path in studio_source and studio_source[row.path] == source:
                 report.unchanged.append(row.path)
                 continue
-            result = agent.scripts.write(row.path, source, class_name=row.class_name)
+            write_kwargs: dict[str, Any] = {"class_name": row.class_name}
+            if accepts_existing:
+                if current_class is None:
+                    write_kwargs["existing_source"] = None
+                elif row.path in studio_source:
+                    write_kwargs["existing_source"] = studio_source[row.path]
+            if accepts_ensure_edit:
+                write_kwargs["ensure_edit"] = False
+            if accepts_run_context and row.class_name == "Script":
+                run_ctx = _meta_run_context(row.file)
+                if run_ctx is not None:
+                    write_kwargs["run_context"] = run_ctx
+            result = agent.scripts.write(row.path, source, **write_kwargs)
             if result.created:
                 report.created.append(row.path)
             elif result.unchanged:
