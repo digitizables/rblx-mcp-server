@@ -104,23 +104,23 @@ def static_tools() -> dict[str, ToolSpec]:
         _tool("list_plugin_guis", "session", "List visible plugin GUIs (widgets/windows) and their plugin_gui_id values."),
         _tool("capture_plugin_gui", "playtest", "Capture a screenshot of a visible plugin GUI by plugin_gui_id.", timeout=90),
         _tool("open_plugin", "session", "Turn a built-in toggle action on or off.", retry="mutation", mutates=True, notes="Pass all four ids from list_plugin_actions. Cloud and local plugins are opened by setting the widget Enabled through execute_luau."),
-        _tool("script_read", "scripts", "Read a script, with line numbers, or a line range.", notes="Path looks like game.ServerScriptService.MyScript. Does not create scripts."),
+        _tool("script_read", "scripts", "Read a script, with line numbers, or a line range.", dm=("Edit", "Client", "Server"), notes="Path looks like game.ServerScriptService.MyScript. Does not create scripts."),
         _tool("multi_edit", "scripts", "Apply exact string replacements, or create a script.", dm=("Edit",), retry="mutation", mutates=True, notes="Edit datamodel only. old_string must match exactly. Creating a script needs className and a first edit whose old_string is empty. The whole batch is atomic."),
-        _tool("script_search", "scripts", "Fuzzy search of script names. At most 10 hits.", notes="Not a wildcard. A miss is the sentence 'No matches found'."),
-        _tool("script_grep", "scripts", "Search script source. At most 50 hits.", notes="The query is a string or a Luau pattern. The layer escapes it when literal=True."),
+        _tool("script_search", "scripts", "Fuzzy search of script names. At most 10 hits.", dm=("Edit", "Client", "Server"), notes="Not a wildcard. A miss is the sentence 'No matches found'."),
+        _tool("script_grep", "scripts", "Search script source. At most 50 hits.", dm=("Edit", "Client", "Server"), notes="The query is a string or a Luau pattern. The layer escapes it when literal=True."),
         _tool("search_game_tree", "datamodel", "Flat listing of the instance tree.", dm=("Edit", "Client", "Server"), notes="Default depth 3, hard cap 10, default head 200. A truncated page starts with a Note line and then a JSON array. Paths have no game. prefix."),
-        _tool("inspect_instance", "datamodel", "Properties, attributes, and children of one path.", notes="Case-insensitive. Up to 20 matches when names collide. Some services return properties as an empty list; read those with execute_luau."),
+        _tool("inspect_instance", "datamodel", "Properties, attributes, and children of one path.", dm=("Edit", "Client", "Server"), notes="Case-insensitive. Up to 20 matches when names collide. Some services return properties as an empty list; read those with execute_luau."),
         _tool("execute_luau", "luau", "Run Luau on the Edit, Client, or Server datamodel.", dm=("Edit", "Client", "Server"), retry="mutation", mutates=True, timeout=180, notes="Main thread until the first yield. Chunk instance work and task.wait() once per chunk. Do not parent a huge subtree in one assignment."),
         _tool("start_stop_play", "playtest", "Start or stop a solo playtest.", retry="mutation", mutates=True, notes="Does not expose Test Here, Team Test, or multi-client. Stop resets runtime instances."),
         _tool("get_console_output", "playtest", "Read the Studio output log.", notes="The whole log comes back. Diff it against the previous snapshot."),
-        _tool("screen_capture", "playtest", "Capture the current viewport.", timeout=90, notes="Prefer this over video. Camera arguments are for edit-time framing. During play, leave the camera alone unless you mean to move it."),
+        _tool("screen_capture", "playtest", "Capture the current viewport.", dm=("Edit", "Client"), timeout=90, notes="Prefer this over video. Camera arguments are for edit-time framing. During play, leave the camera alone unless you mean to move it."),
         _tool("video_capture", "playtest", "Start or stop a playtest recording.", dm=("Client",), retry="mutation", mutates=True, timeout=90, notes="Client datamodel only. Use it for motion, timing, stutter, or flicker. Status partial means the capture ended early, not that gameplay ended."),
         _tool("character_navigation", "input", "Walk the playtest character to a point or an instance.", dm=("Client",), retry="mutation", mutates=True, notes="Speed multiplier is 0.1 to 10."),
         _tool("user_keyboard_input", "input", "Send an ordered list of keyboard actions.", dm=("Client", "Edit"), retry="mutation", mutates=True, notes="Supports optional plugin_gui_id (from list_plugin_guis) to send keys to Studio/plugin windows in Edit or Play mode. instance_path is not supported with plugin_gui_id."),
         _tool("user_mouse_input", "input", "Send an ordered list of mouse actions.", dm=("Client", "Edit"), retry="mutation", mutates=True, notes="After the first positioned step, later steps can reuse that position. Supports optional plugin_gui_id (from list_plugin_guis) to target Studio/plugin windows in Edit or Play mode. instance_path is not supported with plugin_gui_id."),
         _tool("subagent", "playtest", "Run a Studio subagent once and take its summary.", retry="mutation", mutates=True, timeout=300, notes="No nesting and no back-and-forth. Prefer the playtest service over a playtest subagent; the type list disagrees between the docs and the tool description."),
         _tool("search_asset", "assets", "Search Creator Store and inventories.", notes="auto waterfalls universe, group, user, then store. Price filters require scope creator_store. Packages need assetType Package."),
-        _tool("insert_asset", "assets", "Insert a numeric asset id into the place.", retry="mutation", mutates=True, notes="Pass assetName and assetType from the search hit. Image and Decal both insert as a Decal."),
+        _tool("insert_asset", "assets", "Insert a numeric asset id into the place.", dm=("Edit",), retry="mutation", mutates=True, notes="Pass assetName and assetType from the search hit. Image and Decal both insert as a Decal."),
         _tool("upload_image", "assets", "Upload HTTP image URLs and return rbxassetid values.", retry="mutation", mutates=True, notes="These are URLs, not local files. Local files go through store_image."),
         _tool("store_image", "assets", "Load a local png or jpeg (max 5 MB) and return an IMAGEID uri.", retry="mutation", mutates=True),
         _tool("generate_mesh", "assets", "Generate a textured mesh from a prompt.", retry="mutation", mutates=True, timeout=300, notes="Call with async true and poll wait_job_finished. Explicit parts need partNames, max 8. maxTriangles is 12 to 20000."),
@@ -131,6 +131,16 @@ def static_tools() -> dict[str, ToolSpec]:
         _tool("segment_mesh", "assets", "Split a mesh into at most 5 named parts.", retry="mutation", mutates=True, timeout=300, notes="Inserts a sibling model. Does not delete the source."),
         _tool("auto_setup_avatar", "assets", "Rig a Workspace model as an R15 avatar beside the source.", retry="mutation", mutates=True, timeout=420, notes="Usually 3 to 5 minutes. Supports async=true and wait_job_finished polling. Platform is marketplace-shaped. Development is for in-experience NPCs. Do not set Selection with execute_luau."),
         _tool("generate_animation", "assets", "Generate an R15 animation, or convert an R6 animation.", dm=("Edit",), retry="mutation", mutates=True, timeout=300, notes="Requires datamodel_type='Edit'."),
+        _tool(
+            "generate_animation_from_video",
+            "assets",
+            "Convert a local video file (.mp4 or .mov) into a KeyframeSequence.",
+            dm=("Edit",),
+            retry="mutation",
+            mutates=True,
+            timeout=300,
+            notes="Requires datamodel_type='Edit'. External MCP paths must sit under an approved upload directory.",
+        ),
         _tool("generate_avatar", "assets", "Generate a rigged R15 avatar from a prompt.", retry="mutation", mutates=True, timeout=420, notes="Supports async=true and wait_job_finished polling."),
         _tool("wait_job_finished", "assets", "Poll a background generation.", retry="job", timeout=70, notes="External clients are capped at about 45 seconds per call. Poll again while status is Running."),
         _tool("http_get", "docs", "Fetch an allowed Roblox docs URL.", timeout=60, notes="URL must end in .md or be llms.txt, under the Creator docs, engine reference, cloud reference, performance docs, or Roblox/libmp. Supports return_full=true when query matches. The JSON search API is not on this allowlist; the docs service fetches that directly."),
@@ -144,6 +154,33 @@ def static_tools() -> dict[str, ToolSpec]:
         _tool("open_cloud_invoke", "cloud", "Call an Open Cloud API with the scopes granted in Studio.", retry="mutation", mutates=True, timeout=90, notes="Endpoint is a path under https://apis.roblox.com, never a full URL. The client never sees the token. Pass bodyEncoding='multipart' for multipart/form-data endpoints. 403 means the scope is off, except error code 9009 / 'WAF Blocked Request' which is a request-level block. 401 is retried once. Unpublished places cannot use this."),
     ]
     return {tool.name: tool for tool in tools}
+
+
+def _schema_datamodels(schema: dict | None, fallback: tuple[str, ...]) -> tuple[str, ...]:
+    if not isinstance(schema, dict):
+        return fallback
+    props = schema.get("properties")
+    if not isinstance(props, dict) or not props:
+        return fallback
+    if "datamodel_type" not in props:
+        return ()
+    dm_prop = props["datamodel_type"]
+    if isinstance(dm_prop, dict):
+        enum = dm_prop.get("enum")
+        if isinstance(enum, list) and enum and all(isinstance(item, str) for item in enum):
+            return tuple(enum)
+    return fallback
+
+
+def _schema_requires_studio_id(schema: dict | None, *, default: bool = True) -> bool:
+    if not isinstance(schema, dict):
+        return default
+    props = schema.get("properties")
+    if not isinstance(props, dict) or not props:
+        return default
+    required = schema.get("required")
+    req_list = required if isinstance(required, list) else []
+    return "studio_id" in props or "studio_id" in req_list
 
 
 class Registry:
@@ -175,14 +212,24 @@ class Registry:
             schema = item.get("inputSchema") if isinstance(item.get("inputSchema"), dict) else None
             annotations = item.get("annotations") if isinstance(item.get("annotations"), dict) else None
             is_read_only = bool(annotations and annotations.get("readOnlyHint") is True)
-            base = self.overlay.get(name) or ToolSpec(
-                name=name,
-                group="unlisted",
-                summary=str(item.get("description") or "Advertised by this Studio build."),
-                retry="read" if is_read_only else "mutation",
-                mutates=not is_read_only,
+            base = self.overlay.get(name)
+            if base is None:
+                base = ToolSpec(
+                    name=name,
+                    group="unlisted",
+                    summary=str(item.get("description") or "Advertised by this Studio build."),
+                    requires_studio_id=_schema_requires_studio_id(schema, default=True),
+                    retry="read" if is_read_only else "mutation",
+                    mutates=not is_read_only,
+                )
+            live_dms = _schema_datamodels(schema, base.datamodels)
+            live[name] = replace(
+                base,
+                documented_only=False,
+                schema=schema,
+                datamodels=live_dms,
+                summary=base.summary or str(item.get("description") or ""),
             )
-            live[name] = replace(base, documented_only=False, schema=schema, summary=base.summary or str(item.get("description") or ""))
         self.live = live
         self.refreshed = True
 

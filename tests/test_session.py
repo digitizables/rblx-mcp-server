@@ -186,6 +186,7 @@ class CatalogAndTransportTests(unittest.TestCase):
             "list_roblox_skills",
             "get_roblox_skill",
             "generate_animation",
+            "generate_animation_from_video",
             "generate_avatar",
         ):
             self.assertIn(name, tools)
@@ -520,6 +521,125 @@ class ServiceEnhancementTests(unittest.TestCase):
         me_calls = [args for name, args in client.calls if name == "multi_edit"]
         self.assertEqual(len(me_calls), 1)
         self.assertEqual(len(me_calls[0]["edits"]), 2)
+
+    def test_datamodel_injection_for_capture_inspect_scripts_and_assets(self) -> None:
+        from rbx_mcp_server.services.assets import AssetService
+        from rbx_mcp_server.services.capture import CaptureService
+        from rbx_mcp_server.services.datamodel import DataModelService
+        from rbx_mcp_server.services.scripts import ScriptService
+
+        session, client = self._session(mode="Edit")
+        cap = CaptureService(session)
+        dm = DataModelService(session)
+        scripts = ScriptService(session)
+        assets = AssetService(session, sleep=lambda _s: None)
+
+        cap.screenshot(position=(0, 10, 20), look_at=(0, 0, 0))
+        self.assertEqual(client.calls[-1][0], "screen_capture")
+        self.assertEqual(client.calls[-1][1]["datamodel_type"], "Edit")
+
+        dm.inspect("Workspace.Baseplate")
+        self.assertEqual(client.calls[-1][0], "inspect_instance")
+        self.assertEqual(client.calls[-1][1]["datamodel_type"], "Edit")
+
+        scripts.read("game.ServerScriptService.Main")
+        self.assertEqual(client.calls[-1][0], "script_read")
+        self.assertEqual(client.calls[-1][1]["datamodel_type"], "Edit")
+
+        scripts.grep("print")
+        self.assertEqual(client.calls[-1][0], "script_grep")
+        self.assertEqual(client.calls[-1][1]["datamodel_type"], "Edit")
+
+        scripts.find("Main")
+        self.assertEqual(client.calls[-1][0], "script_search")
+        self.assertEqual(client.calls[-1][1]["datamodel_type"], "Edit")
+
+        assets.insert("12345", name="Tree", asset_type="Model", parent="Workspace")
+        self.assertEqual(client.calls[-1][0], "insert_asset")
+        self.assertEqual(client.calls[-1][1]["datamodel_type"], "Edit")
+
+        assets.generate_animation_from_video("C:/clips/run.mp4", instance_path="Workspace.Rig")
+        self.assertEqual(client.calls[-1][0], "generate_animation_from_video")
+        self.assertEqual(client.calls[-1][1]["datamodel_type"], "Edit")
+        self.assertEqual(client.calls[-1][1]["video_path"], "C:/clips/run.mp4")
+
+        # Play mode: screen_capture picks Client, scripts/inspect default to Server, insert_asset refuses.
+        session._state = StudioState(mode="Play", available=("Client", "Server"), focused="Client", playing=True, raw_text=_PLAY)
+        session._state_at = time.monotonic()
+
+        cap.screenshot()
+        self.assertEqual(client.calls[-1][0], "screen_capture")
+        self.assertEqual(client.calls[-1][1]["datamodel_type"], "Client")
+
+        dm.inspect("Workspace.Baseplate")
+        self.assertEqual(client.calls[-1][1]["datamodel_type"], "Server")
+
+        dm.inspect("Workspace.Baseplate", datamodel="Client")
+        self.assertEqual(client.calls[-1][1]["datamodel_type"], "Client")
+
+        scripts.read("game.ServerScriptService.Main")
+        self.assertEqual(client.calls[-1][1]["datamodel_type"], "Server")
+
+        scripts.grep("print")
+        self.assertEqual(client.calls[-1][1]["datamodel_type"], "Server")
+
+        scripts.find("Main")
+        self.assertEqual(client.calls[-1][1]["datamodel_type"], "Server")
+
+        with self.assertRaises(ModeError):
+            assets.insert("12345")
+
+    def test_registry_syncs_datamodels_and_studio_id_from_live_schema(self) -> None:
+        from rbx_mcp_server.catalog import Registry
+
+        registry = Registry()
+        registry.refresh([
+            {
+                "name": "screen_capture",
+                "description": "legacy without datamodel_type",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {"capture_id": {"type": "string"}, "studio_id": {"type": "string"}},
+                    "required": ["capture_id", "studio_id"],
+                },
+            },
+            {
+                "name": "inspect_instance",
+                "description": "empty properties preserves overlay",
+                "inputSchema": {"type": "object"},
+            },
+            {
+                "name": "future_tool_dm",
+                "description": "unlisted with datamodel_type",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "datamodel_type": {"type": "string", "enum": ["Edit", "Client"]},
+                        "studio_id": {"type": "string"},
+                    },
+                    "required": ["datamodel_type", "studio_id"],
+                },
+            },
+            {
+                "name": "future_tool_global",
+                "description": "unlisted without studio_id",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {"query": {"type": "string"}},
+                },
+            },
+        ])
+        # Older build schema without datamodel_type clears overlay datamodels.
+        self.assertEqual(registry.get("screen_capture").datamodels, ())
+        # Minimal schema without properties preserves overlay datamodels.
+        self.assertEqual(registry.get("inspect_instance").datamodels, ("Edit", "Client", "Server"))
+        # Unlisted tools derive datamodels and requires_studio_id from live schema.
+        future_dm = registry.get("future_tool_dm")
+        self.assertEqual(future_dm.datamodels, ("Edit", "Client"))
+        self.assertTrue(future_dm.requires_studio_id)
+        future_global = registry.get("future_tool_global")
+        self.assertEqual(future_global.datamodels, ())
+        self.assertFalse(future_global.requires_studio_id)
 
 
 if __name__ == "__main__":

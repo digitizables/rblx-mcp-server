@@ -172,6 +172,21 @@ class AssetService:
         parsed = extract_json(result.text)
         return parsed if parsed is not None else result.text
 
+    def generate_animation_from_video(
+        self,
+        video_path: str,
+        *,
+        instance_path: str | None = None,
+        timeout: float = 300,
+    ) -> Any:
+        args: dict[str, Any] = {
+            "video_path": video_path,
+            "instance_path": instance_path,
+        }
+        result = self.session.call("generate_animation_from_video", args, datamodel="Edit", timeout=timeout)
+        parsed = extract_json(result.text)
+        return parsed if parsed is not None else result.text
+
     def segment_mesh(
         self,
         parts: list[str],

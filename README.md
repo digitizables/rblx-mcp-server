@@ -117,7 +117,7 @@ Enable optional tool groups with `--tools` (or `RBXMCP_TOOLS`):
 ### Optional tool groups
 
 - **`cloud`**: `open_cloud` (`invoke` with optional `body_encoding="multipart"` and `files`, `get_permissions`, `request_permission_change`, with high-risk scope/DELETE/publish guard and WAF 403 handling)
-- **`assets`**: `asset_search` (live `priceFilter`/`minPriceCents`/`maxPriceCents`/group/tag/facet filters), `asset_insert`, `asset_generate` (`material`, `mesh`, `procedural_model`, `texture`, `scene`, `avatar` async with `wait_job` polling, plus `animation` in Edit mode)
+- **`assets`**: `asset_search` (live `priceFilter`/`minPriceCents`/`maxPriceCents`/group/tag/facet filters), `asset_insert`, `asset_generate` (`material`, `mesh`, `procedural_model`, `texture`, `scene`, `avatar` async with `wait_job` polling, plus `animation` and `animation_from_video` in Edit mode)
 - **`input`**: `input_sim` (`press`, `type_text`, `click`, `move_to`, `scroll`, `walk_to`, `list_plugin_guis`, `capture_plugin_gui` — supports `plugin_gui_id` in Edit or Play mode)
 - **`places`**: `place_manage` (`list`, `open`, `close`, `save`, `launch_headless` — `close`, `save`, and `launch_headless` require `confirm=true`)
 - **`plugins`**: dynamically exposes installed `roblox_studio_plugin_host` plugins as `plugin_<id>_<command>`

@@ -347,10 +347,11 @@ def _tree(agent: Any, args: dict[str, Any]) -> list[dict[str, Any]]:
 def _inspect(agent: Any, args: dict[str, Any]) -> ToolOutput:
     path = args["path"]
     names = args.get("properties") or []
+    datamodel = args.get("datamodel")
     if names:
-        props = agent.datamodel.read_properties(path, names, datamodel=args.get("datamodel"))
+        props = agent.datamodel.read_properties(path, names, datamodel=datamodel)
         return _json_output({"path": path, "properties": props})
-    result = agent.datamodel.inspect(path)
+    result = agent.datamodel.inspect(path, datamodel=datamodel) if datamodel else agent.datamodel.inspect(path)
     return _json_output({"matches": result.matches, "truncated": result.truncated_matches})
 
 
@@ -366,16 +367,23 @@ def _luau(agent: Any, args: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _script_read(agent: Any, args: dict[str, Any]) -> list[dict[str, Any]]:
-    document = agent.scripts.read(args["path"], start=args.get("start"), end=args.get("end"))
+    kwargs: dict[str, Any] = {"start": args.get("start"), "end": args.get("end")}
+    if args.get("datamodel"):
+        kwargs["datamodel"] = args["datamodel"]
+    document = agent.scripts.read(args["path"], **kwargs)
     return _text(document.source)
 
 
 def _script_search(agent: Any, args: dict[str, Any]) -> list[dict[str, Any]]:
     mode = args.get("mode", "grep")
     query = args["query"]
+    datamodel = args.get("datamodel")
     if mode == "find":
-        return _text(agent.scripts.find(query) or "No matches found.")
+        found = agent.scripts.find(query, datamodel=datamodel) if datamodel else agent.scripts.find(query)
+        return _text(found or "No matches found.")
     literal = bool(args.get("literal", True))
+    if datamodel:
+        return _text(agent.scripts.grep(query, literal=literal, datamodel=datamodel) or "No matches found.")
     return _text(agent.scripts.grep(query, literal=literal) or "No matches found.")
 
 
@@ -443,10 +451,13 @@ def _playtest(agent: Any, args: dict[str, Any]) -> ToolOutput:
 def _screenshot(agent: Any, args: dict[str, Any]) -> list[dict[str, Any]]:
     position = args.get("position")
     look_at = args.get("look_at")
-    paths = agent.capture.screenshot(
-        position=tuple(position) if position else None,
-        look_at=tuple(look_at) if look_at else None,
-    )
+    kwargs: dict[str, Any] = {
+        "position": tuple(position) if position else None,
+        "look_at": tuple(look_at) if look_at else None,
+    }
+    if args.get("datamodel"):
+        kwargs["datamodel"] = args["datamodel"]
+    paths = agent.capture.screenshot(**kwargs)
     blocks = _images(paths)
     return blocks or _text("Studio returned no image.")
 
@@ -688,6 +699,15 @@ def _asset_generate(agent: Any, args: dict[str, Any]) -> ToolOutput:
             duration=args.get("duration"),
             timeout=timeout,
         )
+    elif kind == "animation_from_video":
+        video_path = args.get("video_path")
+        if not video_path:
+            raise ValueError("video_path is required for kind='animation_from_video'")
+        result = agent.assets.generate_animation_from_video(
+            video_path,
+            instance_path=args.get("instance_path"),
+            timeout=timeout,
+        )
     else:
         raise ValueError(f"Unknown asset kind: {kind!r}")
     _emit_progress(1, 1, f"Generated {kind}")
@@ -891,7 +911,7 @@ def _build_core_tools() -> list[Tool]:
         Tool(
             "script_read",
             "Read a script. Path like 'game.ServerScriptService.Main'. Read-only.",
-            _obj({"path": _STR, "start": _INT, "end": _INT}, ["path"]),
+            _obj({"path": _STR, "start": _INT, "end": _INT, "datamodel": _DATAMODEL}, ["path"]),
             _script_read,
             read_only=True,
             idempotent=True,
@@ -904,6 +924,7 @@ def _build_core_tools() -> list[Tool]:
                 "query": _STR,
                 "mode": {"type": "string", "enum": ["grep", "find"]},
                 "literal": _BOOL,
+                "datamodel": _DATAMODEL,
             }, ["query"]),
             _script_search,
             read_only=True,
@@ -986,7 +1007,15 @@ def _build_core_tools() -> list[Tool]:
             "screenshot",
             "Capture the viewport as an image. In Edit mode pass position and look_at "
             "([x,y,z] each) to frame a shot; during play leave both empty.",
-            _obj({"position": _VEC3_ARR, "look_at": _VEC3_ARR}),
+            _obj({
+                "position": _VEC3_ARR,
+                "look_at": _VEC3_ARR,
+                "datamodel": {
+                    "type": "string",
+                    "enum": ["Edit", "Client"],
+                    "description": "Optional datamodel ('Edit' or 'Client'). Auto-selected from Studio mode when omitted.",
+                },
+            }),
             _screenshot,
             read_only=True,
         ),
@@ -1133,11 +1162,20 @@ def _build_asset_tools() -> list[Tool]:
         Tool(
             "asset_generate",
             "Generate a material, mesh, procedural_model, texture, scene, avatar (async with wait_job polling), "
-            "or animation (Edit mode).",
+            "animation, or animation_from_video (Edit mode).",
             _obj({
                 "kind": {
                     "type": "string",
-                    "enum": ["material", "mesh", "procedural_model", "texture", "scene", "avatar", "animation"],
+                    "enum": [
+                        "material",
+                        "mesh",
+                        "procedural_model",
+                        "texture",
+                        "scene",
+                        "avatar",
+                        "animation",
+                        "animation_from_video",
+                    ],
                 },
                 "prompt": _STR,
                 "material_id": _STR,
@@ -1160,6 +1198,7 @@ def _build_asset_tools() -> list[Tool]:
                 "dynamic_head": _BOOL,
                 "r15_plus": _BOOL,
                 "input_asset_id": _STR,
+                "video_path": _STR,
                 "duration": _NUM,
                 "wait": _BOOL,
                 "timeout": _NUM,

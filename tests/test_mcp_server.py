@@ -311,8 +311,40 @@ class CallTests(unittest.TestCase):
         self.assertIn("type", cloud_props["body"])
 
         gen_kinds = tools["asset_generate"].schema["properties"]["kind"]["enum"]
-        for k in ("texture", "scene", "avatar", "animation"):
+        for k in ("texture", "scene", "avatar", "animation", "animation_from_video"):
             self.assertIn(k, gen_kinds)
+        self.assertIn("video_path", tools["asset_generate"].schema["properties"])
+
+        # animation_from_video requires video_path and delegates to AssetService.
+        vid_captured: dict = {}
+        vid_agent = SimpleNamespace(
+            assets=SimpleNamespace(
+                generate_animation_from_video=lambda video_path, instance_path=None, timeout=300: vid_captured.setdefault(
+                    "call", (video_path, instance_path, timeout)
+                )
+                and {"status": "ok"},
+            ),
+        )
+        vid_server = Server(Connection(factory=lambda: vid_agent), tools=[tools["asset_generate"]])
+        missing = vid_server.handle(_request("tools/call", {
+            "name": "asset_generate",
+            "arguments": {"kind": "animation_from_video"},
+        }))
+        assert missing is not None
+        self.assertTrue(missing["result"]["isError"])
+        self.assertIn("video_path", missing["result"]["content"][0]["text"])
+
+        ok_vid = vid_server.handle(_request("tools/call", {
+            "name": "asset_generate",
+            "arguments": {
+                "kind": "animation_from_video",
+                "video_path": "C:/clips/walk.mp4",
+                "instance_path": "Workspace.Rig",
+            },
+        }))
+        assert ok_vid is not None
+        self.assertFalse(ok_vid["result"]["isError"])
+        self.assertEqual(vid_captured["call"][:2], ("C:/clips/walk.mp4", "Workspace.Rig"))
 
         inp_actions = tools["input_sim"].schema["properties"]["action"]["enum"]
         for a in ("move_to", "scroll", "list_plugin_guis", "capture_plugin_gui"):
@@ -360,6 +392,62 @@ class CallTests(unittest.TestCase):
         assert doc is not None
         self.assertFalse(doc["result"]["isError"])
         self.assertEqual(captured["read"], ("https://create.roblox.com/docs/a.md", "x", True))
+
+    def test_screenshot_inspect_and_script_tools_forward_optional_datamodel(self) -> None:
+        core_tools = {t.name: t for t in build_tools("core")}
+        self.assertIn("datamodel", core_tools["screenshot"].schema["properties"])
+        self.assertEqual(core_tools["screenshot"].schema["properties"]["datamodel"]["enum"], ["Edit", "Client"])
+        self.assertIn("datamodel", core_tools["script_read"].schema["properties"])
+        self.assertIn("datamodel", core_tools["script_search"].schema["properties"])
+
+        seen: list[tuple] = []
+        fake_agent = SimpleNamespace(
+            capture=SimpleNamespace(
+                screenshot=lambda **kw: seen.append(("screenshot", kw)) or [],
+            ),
+            datamodel=SimpleNamespace(
+                inspect=lambda path, **kw: seen.append(("inspect", path, kw))
+                or SimpleNamespace(matches=[], truncated_matches=False),
+            ),
+            scripts=SimpleNamespace(
+                read=lambda path, **kw: seen.append(("read", path, kw)) or SimpleNamespace(source="ok"),
+                find=lambda query, **kw: seen.append(("find", query, kw)) or "hit",
+                grep=lambda query, **kw: seen.append(("grep", query, kw)) or "hit",
+            ),
+        )
+        server = Server(Connection(factory=lambda: fake_agent))
+
+        server.handle(_request("tools/call", {"name": "screenshot", "arguments": {}}))
+        server.handle(_request("tools/call", {"name": "screenshot", "arguments": {"datamodel": "Edit"}}))
+        server.handle(_request("tools/call", {"name": "inspect", "arguments": {"path": "Workspace.Baseplate"}}))
+        server.handle(_request("tools/call", {
+            "name": "inspect",
+            "arguments": {"path": "Workspace.Baseplate", "datamodel": "Client"},
+        }))
+        server.handle(_request("tools/call", {"name": "script_read", "arguments": {"path": "game.ReplicatedStorage.M"}}))
+        server.handle(_request("tools/call", {
+            "name": "script_read",
+            "arguments": {"path": "game.ReplicatedStorage.M", "datamodel": "Server"},
+        }))
+        server.handle(_request("tools/call", {"name": "script_search", "arguments": {"query": "M", "mode": "find"}}))
+        server.handle(_request("tools/call", {
+            "name": "script_search",
+            "arguments": {"query": "M", "mode": "find", "datamodel": "Server"},
+        }))
+        server.handle(_request("tools/call", {
+            "name": "script_search",
+            "arguments": {"query": "hi", "mode": "grep", "datamodel": "Client"},
+        }))
+
+        self.assertNotIn("datamodel", seen[0][1])
+        self.assertEqual(seen[1][1]["datamodel"], "Edit")
+        self.assertEqual(seen[2], ("inspect", "Workspace.Baseplate", {}))
+        self.assertEqual(seen[3], ("inspect", "Workspace.Baseplate", {"datamodel": "Client"}))
+        self.assertNotIn("datamodel", seen[4][2])
+        self.assertEqual(seen[5][2]["datamodel"], "Server")
+        self.assertEqual(seen[6], ("find", "M", {}))
+        self.assertEqual(seen[7], ("find", "M", {"datamodel": "Server"}))
+        self.assertEqual(seen[8], ("grep", "hi", {"literal": True, "datamodel": "Client"}))
 
     def test_structured_content_respects_protocol_version_and_reconnect_selection(self) -> None:
         selected_calls: list[dict] = []

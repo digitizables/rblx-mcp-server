@@ -114,8 +114,9 @@ class DataModelService:
                 break
         return list(seen.values())
 
-    def inspect(self, path: str) -> InspectResult:
-        result = self.session.call("inspect_instance", {"path": tree_path(path)})
+    def inspect(self, path: str, *, datamodel: str | None = None) -> InspectResult:
+        chosen = datamodel or self._default_datamodel()
+        result = self.session.call("inspect_instance", {"path": tree_path(path)}, datamodel=chosen)
         parsed = parse_inspect(result.text)
         return parsed
 

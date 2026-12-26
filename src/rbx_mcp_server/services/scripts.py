@@ -26,7 +26,14 @@ class ScriptService:
     def __init__(self, session: Session) -> None:
         self.session = session
 
-    def read(self, path: str, *, start: int | None = None, end: int | None = None) -> ScriptDocument:
+    def read(
+        self,
+        path: str,
+        *,
+        start: int | None = None,
+        end: int | None = None,
+        datamodel: str | None = None,
+    ) -> ScriptDocument:
         target = script_tool_path(path)
         arguments: dict = {"target_file": target}
         if start is not None or end is not None:
@@ -39,21 +46,24 @@ class ScriptService:
                     "end_line_one_indexed_inclusive": end,
                 }
             )
-        result = self.session.call("script_read", arguments)
+        chosen = datamodel or self._default_datamodel()
+        result = self.session.call("script_read", arguments, datamodel=chosen)
         document = parse_script_read(target, result.text)
         if start is None:
             self.session.context.remember_script(target, document.source)
         return document
 
-    def grep(self, query: str, *, literal: bool = True) -> str:
+    def grep(self, query: str, *, literal: bool = True, datamodel: str | None = None) -> str:
         pattern = escape_luau_pattern(query) if literal else query
-        result = self.session.call("script_grep", {"query": pattern})
+        chosen = datamodel or self._default_datamodel()
+        result = self.session.call("script_grep", {"query": pattern}, datamodel=chosen)
         self.session.context.note("script_grep", "capped at 50 matches")
         return result.text
 
-    def find(self, keywords: str) -> str:
+    def find(self, keywords: str, *, datamodel: str | None = None) -> str:
         """Fuzzy name search. ``keywords`` is comma-separated, not a wildcard."""
-        result = self.session.call("script_search", {"keywords": keywords})
+        chosen = datamodel or self._default_datamodel()
+        result = self.session.call("script_search", {"keywords": keywords}, datamodel=chosen)
         return result.text
 
     def write(
@@ -204,6 +214,12 @@ class ScriptService:
             if any(phrase in text for phrase in missing):
                 return None
             raise
+
+    def _default_datamodel(self) -> str:
+        state = self.session.refresh_state()
+        if state.playing:
+            return "Server"
+        return "Edit"
 
     def _ensure_edit_mode(self) -> None:
         state = self.session.refresh_state(force=True)

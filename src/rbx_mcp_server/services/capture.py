@@ -18,6 +18,7 @@ class CaptureService:
         capture_id: str | None = None,
         position: tuple[float, float, float] | None = None,
         look_at: tuple[float, float, float] | None = None,
+        datamodel: str | None = None,
     ) -> list[str]:
         """Capture the viewport. Returns file paths, not base64.
 
@@ -32,7 +33,7 @@ class CaptureService:
         if position is not None and look_at is not None:
             arguments["camera_position"] = list(position)
             arguments["look_at_position"] = list(look_at)
-        result = self.session.call("screen_capture", arguments)
+        result = self.session.call("screen_capture", arguments, datamodel=datamodel)
         return list(result.image_paths)
 
     def list_plugin_guis(self) -> Any:
