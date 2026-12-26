@@ -1,10 +1,12 @@
-<p align="left">
+<p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/rbxmcp-logo.svg">
     <source media="(prefers-color-scheme: light)" srcset="assets/rbxmcp-logo-light.svg">
     <img alt="RbxMCP" src="assets/rbxmcp-logo-light.svg" height="64">
   </picture>
 </p>
+
+---
 
 An enhanced MCP server and Python toolkit over the [Roblox Studio MCP server](https://create.roblox.com/docs/studio/mcp) that ships inside Studio. It gives AI agents a smaller, safer, higher-leverage interface to the open Studio window than raw MCP tools alone.
 
