@@ -14,7 +14,7 @@ from roblox_studio_plugin_host.contract import ProgressFn
 class AdapterPort:
     """Wrap one connected ``RobloxStudio`` agent.
 
-    Voxel writes and instance batches go through the adapter's existing Luau
+    Luau programs and instance batches go through rbx-mcp-server's existing Luau
     and datamodel services, including their chunking and main-thread yield.
     """
 
@@ -27,10 +27,7 @@ class AdapterPort:
         if state.playing:
             self.agent.playtest.stop()
 
-    def execute(self, code: str) -> dict[str, Any]:
-        # A channel write builds its tables on the main thread and yields as it goes.
-        # The catalog default of 180s is shorter than a large region.
-        timeout = 300.0 if "WriteVoxelChannels" in code else None
+    def execute(self, code: str, *, timeout: float | None = None) -> dict[str, Any]:
         payload = self.agent.luau.run_json(
             code,
             datamodel="Edit",

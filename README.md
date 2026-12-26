@@ -167,7 +167,7 @@ Runnable copies are in `examples/`. Examples `03`, `04`, and `05` refuse to run 
 - **Unlisted live tools** default to `retry="mutation", mutates=True` unless Studio's `tools/list` metadata explicitly sets `annotations.readOnlyHint: true`.
 - **Tool aliases** transparently map legacy/current Studio tool names (e.g. `list_skills` ↔ `list_roblox_skills`, `skill` ↔ `get_roblox_skill`).
 
-Key exceptions: `NoStudioError`, `AmbiguousStudioError`, `ModeError`, `ToolUnavailable`, `UnyieldingLuau`, `TerrainWriteUnconfirmed`, `HighRiskRefused`, `NeedsUserAction`, `PermissionDenied`, `AmbiguousOutcome`.
+Key exceptions: `NoStudioError`, `AmbiguousStudioError`, `ModeError`, `ToolUnavailable`, `UnyieldingLuau`, `HighRiskRefused`, `NeedsUserAction`, `PermissionDenied`, `AmbiguousOutcome`.
 
 ## Plugins
 
@@ -187,7 +187,7 @@ src/rbx_mcp_server/   MCP server, client, session, services, Rojo sync, CLI
 plugins/host/         plugin discovery, config, and roblox-plugins CLI
 examples/             read-only and opt-in mutating samples
 docs/                 architecture, playbook, tool catalog, limits, evidence, sources
-tests/                framing, parsers, session, MCP server, terrain, plugin host
+tests/                framing, parsers, session, MCP server, plugin host
 .github/workflows/    CI on Windows and macOS (Python 3.11–3.13)
 ```
 

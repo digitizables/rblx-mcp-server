@@ -52,7 +52,7 @@ def main(argv: list[str] | None = None) -> int:
 
     run = sub.add_parser("run", help="Invoke one plugin command.")
     run.add_argument("plugin")
-    run.add_argument("name", help="Command name, for example generate_realistic_terrain")
+    run.add_argument("name", help="Command name to invoke on the plugin")
     run.add_argument("--set", action="append", default=[], metavar="KEY=VALUE")
     run.add_argument("--apply", action="store_true", help="Ask the command to edit the open place.")
     run.add_argument("--yes", action="store_true", help="Confirm a place edit. Same gate as RBXMCP_CONFIRM=1 or ROBLOX_STUDIO_CONFIRM=1.")

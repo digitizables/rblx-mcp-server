@@ -17,7 +17,6 @@ from rbx_mcp_server.services.luau import LuauService
 from rbx_mcp_server.services.playtest import PlaytestService
 from rbx_mcp_server.services.scripts import ScriptService
 from rbx_mcp_server.services.skills import SkillService
-from rbx_mcp_server.services.terrain import TerrainService
 from rbx_mcp_server.session import Session
 from rbx_mcp_server.workflows import Loop
 
@@ -42,7 +41,6 @@ class RobloxStudio:
         self.cloud = CloudService(session)
         self.skills = SkillService(session)
         self.input = InputService(session)
-        self.terrain = TerrainService(session)
         self.loop = Loop(self)
 
     @classmethod

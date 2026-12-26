@@ -240,6 +240,15 @@ class CatalogAndTransportTests(unittest.TestCase):
                 self.assertEqual(len(cmd), 1)
                 self.assertTrue(cmd[0].endswith("StudioMCP"))
 
+    def test_short_stderr_tail_does_not_raise(self) -> None:
+        from rbx_mcp_server.transport import StdioTransport
+
+        transport = StdioTransport.__new__(StdioTransport)
+        transport._stderr = ["mcp started"]
+        self.assertEqual(transport.stderr_tail(), "stderr: mcp started")
+        transport._stderr = ["one", "two", "three", "four", "five"]
+        self.assertEqual(transport.stderr_tail(), "stderr: two | three | four | five")
+
 
 if __name__ == "__main__":
     unittest.main()

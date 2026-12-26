@@ -1,12 +1,10 @@
 # roblox-studio-plugin-host
 
-A small host for packages that drive Roblox Studio through `rbx-mcp-server`. It lists plugins, stores install state and configuration, and runs one command at a time. It does not generate terrain or know about voxels.
-
-The first plugin built on this contract is [roblox-terrain](https://github.com/digitizables/roblox-terrain), in its own repository. Install this host, then install that package.
+A small host for packages that drive Roblox Studio through `rbx-mcp-server`. It lists plugins, stores install state and configuration, and runs one command at a time.
 
 ## Install
 
-From the repository root, with the adapter already installed:
+From the repository root, with `rbx-mcp-server` already installed:
 
 ```powershell
 python -m pip install -e plugins/host
@@ -26,17 +24,17 @@ State lives in `%USERPROFILE%/.roblox-studio-plugins` unless `ROBLOX_STUDIO_PLUG
 
 ```text
 roblox-plugins list
-roblox-plugins install terrain
-roblox-plugins update terrain
-roblox-plugins uninstall terrain
-roblox-plugins status terrain
-roblox-plugins config terrain --set preset=synthetic-valley
-roblox-plugins run terrain generate_realistic_terrain --set seed=2
-roblox-plugins run terrain generate_realistic_terrain --apply --yes
+roblox-plugins install example
+roblox-plugins update example
+roblox-plugins uninstall example
+roblox-plugins status example
+roblox-plugins config example --set preset=default
+roblox-plugins run example build --set seed=2
+roblox-plugins run example build --apply --yes
 roblox-plugins ui
 ```
 
-`--json` prints one object and suppresses progress lines. Exit codes are `0` success, `2` bad arguments or a missing confirmation, `3` the plugin failed, `4` elevation or land cover was not available.
+`--json` prints one object and suppresses progress lines. Exit codes are `0` success, `2` bad arguments or a missing confirmation, `3` the plugin failed, `4` external data was unavailable (`DataUnavailable`).
 
 `ui` is a numbered menu for a person at a terminal. It is not required. Agents should use the subcommands.
 
@@ -54,7 +52,7 @@ A plugin implements two methods.
 
 `invoke(command, params, context)` returns a JSON-friendly dict. `context.gateway` is `None` until a confirmed edit is allowed. `context.progress(stage, fraction, detail)` is how a long command reports work. `context.home` is the plugin state directory. `context.config` is the saved config for this plugin.
 
-The gateway implements `ensure_edit`, `execute` (one Luau program that returns a JSON object), `apply_instances`, and `progress`. `execute` raises when the program's `ok` field is false. The production gateway is `AdapterPort`, which chunks instance applies the way the adapter does.
+The gateway implements `ensure_edit`, `execute` (one Luau program that returns a JSON object), `apply_instances`, and `progress`. `execute` raises when the program's `ok` field is false. The production gateway is `AdapterPort`, which chunks instance applies the way `rbx-mcp-server` does.
 
 To add a plugin, ship a folder:
 
