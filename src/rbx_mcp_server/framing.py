@@ -109,9 +109,7 @@ def _incomplete(exc: json.JSONDecodeError, text: str) -> bool:
         return True
     if exc.pos >= len(text):
         return True
-    if "Expecting" in exc.msg and exc.pos >= max(0, len(text) - 1):
-        return True
-    return False
+    return "Expecting" in exc.msg and exc.pos >= max(0, len(text) - 1)
 
 
 def iter_messages(chunks: Iterator[bytes]) -> Iterator[dict]:

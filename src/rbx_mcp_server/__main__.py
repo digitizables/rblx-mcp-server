@@ -15,7 +15,8 @@ from rbx_mcp_server.workflows import recommended_steps
 
 def main(argv: list[str] | None = None) -> int:
     try:
-        sys.stdout.reconfigure(encoding="utf-8")
+        if hasattr(sys.stdout, "reconfigure"):
+            sys.stdout.reconfigure(encoding="utf-8")
     except (AttributeError, OSError):
         pass
     parser = argparse.ArgumentParser(

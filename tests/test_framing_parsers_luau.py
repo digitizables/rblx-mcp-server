@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import unittest
 
+from rbx_mcp_server.errors import EditError, HighRiskRefused, UnyieldingLuau
 from rbx_mcp_server.framing import FrameDecoder, encode_message
 from rbx_mcp_server.luau_gen import apply_chunk, luau_literal, luau_string, yield_risk
 from rbx_mcp_server.parsers import (
@@ -16,7 +17,6 @@ from rbx_mcp_server.parsers import (
 from rbx_mcp_server.paths import recommend_script_class, script_tool_path, tree_path
 from rbx_mcp_server.services.cloud import assess_cloud_call
 from rbx_mcp_server.services.scripts import escape_luau_pattern
-from rbx_mcp_server.errors import EditError, HighRiskRefused, UnyieldingLuau
 
 
 class FramingTests(unittest.TestCase):
@@ -41,7 +41,7 @@ class FramingTests(unittest.TestCase):
 
     def test_split_utf8_after_complete_frame(self) -> None:
         decoder = FrameDecoder()
-        emoji = "🔥".encode("utf-8")
+        emoji = "🔥".encode()
         first = decoder.feed(b'{"jsonrpc":"2.0","id":1,"result":{"text":"ok"}}\n{"jsonrpc":"2.0","id":2,"msg":"' + emoji[:2])
         self.assertEqual(len(first), 1)
         self.assertEqual(first[0]["id"], 1)

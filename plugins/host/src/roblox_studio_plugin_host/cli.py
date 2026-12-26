@@ -15,7 +15,12 @@ from typing import Any
 from roblox_studio_plugin_host import __version__
 from roblox_studio_plugin_host.contract import InvokeContext, ParameterSpec
 from roblox_studio_plugin_host.discovery import coerce_params, discover, load_installed
-from roblox_studio_plugin_host.errors import BadParameter, NotInstalled, PluginHostError, PluginNotFound, UnknownCommand
+from roblox_studio_plugin_host.errors import (
+    BadParameter,
+    PluginHostError,
+    PluginNotFound,
+    UnknownCommand,
+)
 from roblox_studio_plugin_host.state import PluginHome
 
 
@@ -82,7 +87,7 @@ def main(argv: list[str] | None = None) -> int:
             return _ui(home)
     except PluginHostError as exc:
         return _fail(as_json, exc, code=2)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 — top-level CLI error boundary
         return _fail(as_json, exc, code=_exit_code(exc))
     parser.print_help()
     return 2
@@ -358,7 +363,7 @@ def _ui(home: PluginHome) -> int:
                 namespace.yes = input("confirm the edit? [y/N]: ").strip().lower() in {"y", "yes"}
             try:
                 _run(home, namespace, False)
-            except (PluginHostError, Exception) as exc:
+            except Exception as exc:  # noqa: BLE001 — interactive menu must stay alive
                 print(exc)
         else:
             print("Choose 1, 2, 3, 4, 5, or q.")

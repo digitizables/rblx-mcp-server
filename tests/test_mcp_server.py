@@ -69,10 +69,10 @@ class ProtocolTests(unittest.TestCase):
 
     def test_resources_and_prompts(self) -> None:
         fake_agent = SimpleNamespace(
-            studios=lambda: [],
+            studios=list,
             session=SimpleNamespace(
                 studio_id=None,
-                registry=SimpleNamespace(names=lambda: [], missing_from_live=lambda: [], unknown_to_overlay=lambda: []),
+                registry=SimpleNamespace(names=list, missing_from_live=list, unknown_to_overlay=list),
             ),
             context=SimpleNamespace(brief=lambda: "brief text"),
             playtest=SimpleNamespace(state=lambda: SimpleNamespace(mode="Edit", playing=False, available=("Edit",))),
@@ -177,7 +177,7 @@ class CallTests(unittest.TestCase):
         s2 = SimpleNamespace(id="id-2", name="Beta", mode="Edit", place_id="2")
         session = SimpleNamespace(
             studio_id=None,
-            registry=SimpleNamespace(names=lambda: ["a"], missing_from_live=lambda: [], unknown_to_overlay=lambda: []),
+            registry=SimpleNamespace(names=lambda: ["a"], missing_from_live=list, unknown_to_overlay=list),
         )
 
         def select(studio_id=None, place_id=None, name_contains=None):
@@ -367,7 +367,7 @@ class CallTests(unittest.TestCase):
         def make_agent():
             session = SimpleNamespace(
                 studio_id=None,
-                registry=SimpleNamespace(names=lambda: [], missing_from_live=lambda: [], unknown_to_overlay=lambda: []),
+                registry=SimpleNamespace(names=list, missing_from_live=list, unknown_to_overlay=list),
             )
 
             def select(studio_id=None, place_id=None, name_contains=None):
@@ -662,7 +662,6 @@ class RojoSyncTests(unittest.TestCase):
 
             def probe(port=34872):
                 probed_ports.append(port)
-                return None
 
             def write(path, source, *, class_name=None, run_context=None, existing_source=None, ensure_edit=True):
                 write_calls.append({
@@ -707,7 +706,13 @@ class StdioTests(unittest.TestCase):
         ]) + "\n"
         completed = subprocess.run(
             [sys.executable, "-m", "rbx_mcp_server", "mcp"],
-            input=frames, capture_output=True, text=True, encoding="utf-8", env=env, timeout=60,
+            input=frames,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            env=env,
+            timeout=60,
+            check=False,
         )
         lines = [json.loads(line) for line in completed.stdout.splitlines() if line.strip()]
         self.assertEqual([line["id"] for line in lines], [1, 2, 3], completed.stderr)

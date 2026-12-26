@@ -171,8 +171,7 @@ class Registry:
             name = str(item.get("name") or "")
             if not name:
                 continue
-            if name.startswith("Roblox_Studio__"):
-                name = name[len("Roblox_Studio__") :]
+            name = name.removeprefix("Roblox_Studio__")
             schema = item.get("inputSchema") if isinstance(item.get("inputSchema"), dict) else None
             annotations = item.get("annotations") if isinstance(item.get("annotations"), dict) else None
             is_read_only = bool(annotations and annotations.get("readOnlyHint") is True)
@@ -188,7 +187,7 @@ class Registry:
         self.refreshed = True
 
     def get(self, name: str) -> ToolSpec:
-        clean = name[len("Roblox_Studio__") :] if name.startswith("Roblox_Studio__") else name
+        clean = name.removeprefix("Roblox_Studio__")
         if clean in self.live:
             return self.live[clean]
         alias = TOOL_ALIASES.get(clean)

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 from rbx_mcp_server.session import Session
 
 
@@ -20,5 +22,5 @@ class SkillService:
         self.cache[name] = text
         return text
 
-    def ensure(self, names: list[str]) -> dict[str, str]:
+    def ensure(self, names: Sequence[str]) -> dict[str, str]:
         return {name: self.load(name) for name in names}

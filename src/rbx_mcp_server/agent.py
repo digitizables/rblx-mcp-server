@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Self
 
 from rbx_mcp_server.client import StudioClient
 from rbx_mcp_server.context import Context
@@ -78,7 +79,7 @@ class RobloxStudio:
     def close(self) -> None:
         self.session.close()
 
-    def __enter__(self) -> RobloxStudio:
+    def __enter__(self) -> Self:
         return self
 
     def __exit__(self, *exc: object) -> None:

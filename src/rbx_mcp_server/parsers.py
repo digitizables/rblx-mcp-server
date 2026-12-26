@@ -109,14 +109,14 @@ def parse_studio_state(text: str) -> StudioState:
         elif isinstance(available_raw, list):
             available = tuple(str(item) for item in available_raw)
         else:
-            available = tuple()
+            available = ()
         focused = _as_str(_pick(data, "focused", "focusedDatamodel"))
         playing = mode.lower() == "play" or (mode.lower() != "edit" and any(item in available for item in ("Client", "Server")))
         return StudioState(mode=mode, available=available, focused=focused, playing=playing, raw_text=text)
     mode_match = _MODE.search(text)
     available_match = _AVAILABLE.search(text)
     if not mode_match or not available_match:
-        return StudioState(mode="Unknown", available=tuple(), focused=None, playing=False, raw_text=text, unparsed=True)
+        return StudioState(mode="Unknown", available=(), focused=None, playing=False, raw_text=text, unparsed=True)
     mode = mode_match.group(1).strip()
     available = _split_datamodels(available_match.group(1))
     focused_match = _FOCUSED.search(text)
@@ -229,7 +229,7 @@ def parse_video_capture(text: str) -> dict[str, Any]:
     status = "unknown"
     recording_id = None
     warnings: list[str] = []
-    artifacts = {"video": None, "manifest": None, "frame_times": None}
+    artifacts: dict[str, str | None] = {"video": None, "manifest": None, "frame_times": None}
     if isinstance(data, dict):
         raw_status = _as_str(_pick(data, "status", "state"))
         if raw_status and raw_status.lower() in ("completed", "partial"):
@@ -240,7 +240,8 @@ def parse_video_capture(text: str) -> dict[str, Any]:
             warnings = [str(item) for item in warn if item]
         elif isinstance(warn, str) and warn:
             warnings = [warn]
-        bucket = data.get("artifacts") if isinstance(data.get("artifacts"), dict) else data
+        raw_artifacts = data.get("artifacts")
+        bucket: dict[str, Any] = raw_artifacts if isinstance(raw_artifacts, dict) else data
         paths = _pick(data, "artifact_paths", "artifactPaths")
         if isinstance(paths, dict):
             bucket = {**bucket, **paths}
@@ -364,7 +365,8 @@ def console_delta(previous: str, current: str) -> ConsoleDelta:
 
 
 def _one_inspect(row: dict, raw_text: str) -> Inspected:
-    children_block = row.get("children") if isinstance(row.get("children"), dict) else {}
+    raw_children = row.get("children")
+    children_block: dict[str, Any] = raw_children if isinstance(raw_children, dict) else {}
     immediate = children_block.get("immediateChildren") or []
     children = []
     for child in immediate:
@@ -383,7 +385,8 @@ def _one_inspect(row: dict, raw_text: str) -> Inspected:
         # Workspace returned an empty list in the live session. Parts returned a dict.
         prop_map = {}
         missing = True
-    attributes = row.get("attributes") if isinstance(row.get("attributes"), dict) else {}
+    raw_attributes = row.get("attributes")
+    attributes: dict[str, Any] = raw_attributes if isinstance(raw_attributes, dict) else {}
     return Inspected(
         name=str(row.get("name") or ""),
         class_name=str(row.get("className") or ""),

@@ -7,10 +7,10 @@ The host passes a gateway only when a command is allowed to touch Studio.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Protocol
-
+from typing import Any, Protocol
 
 ProgressFn = Callable[[str, float, str], None]
 

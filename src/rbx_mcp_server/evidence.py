@@ -6,7 +6,7 @@ The in-process value remains a ``PlaytestReport``.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from rbx_mcp_server.results import PlaytestReport, plain
@@ -70,7 +70,7 @@ def evidence_record(
 
 
 def _now() -> str:
-    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    return datetime.now(UTC).isoformat().replace("+00:00", "Z")
 
 
 def _excerpt(text: str) -> tuple[str, bool]:

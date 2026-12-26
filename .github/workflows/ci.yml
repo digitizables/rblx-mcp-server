@@ -18,17 +18,17 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
+      - name: Install packages
+        run: python -m pip install -e . -e plugins/host
       - name: Run unit tests
-        shell: bash
-        run: |
-          PYTHONPATH="src:plugins/host/src" python -m unittest discover -s tests -v
+        run: python -m unittest discover -s tests -v
       - name: Smoke-test CLI
         shell: bash
         run: |
-          PYTHONPATH="src" python -m rbx_mcp_server --version
-          PYTHONPATH="src" python -m rbx_mcp_server catalog > /dev/null
-          PYTHONPATH="src" python -m rbx_mcp_server steps > /dev/null
-          PYTHONPATH="src" python -m rbx_mcp_server headless --help > /dev/null
+          python -m rbx_mcp_server --version
+          python -m rbx_mcp_server catalog > /dev/null
+          python -m rbx_mcp_server steps > /dev/null
+          python -m rbx_mcp_server headless --help > /dev/null
 
   lint-and-typecheck:
     runs-on: ubuntu-latest

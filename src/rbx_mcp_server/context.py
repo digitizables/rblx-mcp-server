@@ -6,10 +6,10 @@ swallowing the agent's context window. Images are stored as file paths.
 
 from __future__ import annotations
 
+import json
 from collections import deque
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
-import json
+from datetime import UTC, datetime
 from pathlib import Path
 
 
@@ -40,7 +40,7 @@ class Context:
             try:
                 self.journal_path.parent.mkdir(parents=True, exist_ok=True)
                 entry = {
-                    "ts": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+                    "ts": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
                     "tool": tool,
                     "summary": text,
                 }

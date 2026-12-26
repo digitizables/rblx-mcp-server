@@ -161,7 +161,7 @@ class PlaytestService:
         for probe in probes:
             try:
                 value = luau.query(probe["expression"], datamodel=probe["datamodel"])
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 — capture probe failures as failed checks
                 rows.append(
                     {
                         "id": probe["id"],
@@ -248,7 +248,7 @@ def _probe_specs(items: list[dict] | None) -> list[dict]:
     for index, item in enumerate(items, start=1):
         label = f"probes[{index}]"
         if not isinstance(item, dict):
-            raise ValueError(f"{label} must be an object")
+            raise ValueError(f"{label} must be an object")  # noqa: TRY004
         probe_id = item.get("id")
         expression = item.get("expression")
         datamodel = item.get("datamodel")

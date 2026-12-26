@@ -136,7 +136,7 @@ class Connection:
         if self._agent is not None:
             try:
                 self._agent.close()
-            except Exception:  # closing a dead pipe can fail; nothing to recover
+            except Exception:  # noqa: BLE001, S110 — closing a dead pipe can fail; nothing to recover
                 pass
         self._agent = None
 
@@ -267,7 +267,7 @@ def _status_payload(agent: Any) -> dict[str, Any]:
         try:
             state = agent.playtest.state()
             state_dict = {"mode": state.mode, "playing": state.playing, "available": list(state.available)}
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 — report state read failure as hint
             hint = f"Could not read studio state: {exc}"
     elif len(studios) > 1:
         hint = "Multiple Studio windows are open. Call select_studio with studio_id, name_contains, or place_id."
@@ -1276,16 +1276,16 @@ def _build_plugin_tools() -> list[Tool]:
                     wants_studio = bool(params.get("apply")) if "apply" in {p.name for p in command.parameters} else bool(command.mutates_place)
                     if wants_studio and not confirm:
                         raise ValueError(f"Plugin command {rec.id}.{command.name} edits the place; pass confirm=true.")
+                    def _progress(stage: str, frac: float, detail: str = "") -> None:
+                        _emit_progress(frac, 1.0, f"{stage} {detail}".strip())
+
                     gateway = None
                     if wants_studio:
-                        gateway = AdapterPort(
-                            agent,
-                            progress=lambda stage, frac, detail="": _emit_progress(frac, 1.0, f"{stage} {detail}".strip()),
-                        )
+                        gateway = AdapterPort(agent, progress=_progress)
                     ctx = InvokeContext(
                         config=cfg,
                         gateway=gateway,
-                        progress=lambda stage, frac, detail="": _emit_progress(frac, 1.0, f"{stage} {detail}".strip()),
+                        progress=_progress,
                         confirmed=confirm,
                         home=home.root,
                         plugin_id=rec.id,
@@ -1447,8 +1447,8 @@ class Server:
                 result = {"resources": list(RESOURCES)}
             elif method == "resources/read":
                 res, err = self._read_resource(message.get("params") or {})
-                if err is not None:
-                    return _error(request_id, -32602, err) if is_request else None
+                if err is not None or res is None:
+                    return _error(request_id, -32602, err or "Resource read failed") if is_request else None
                 result = res
             elif method == "prompts/list":
                 result = {
@@ -1463,14 +1463,14 @@ class Server:
                 }
             elif method == "prompts/get":
                 res, err = self._get_prompt(message.get("params") or {})
-                if err is not None:
-                    return _error(request_id, -32602, err) if is_request else None
+                if err is not None or res is None:
+                    return _error(request_id, -32602, err or "Prompt lookup failed") if is_request else None
                 result = res
             elif method.startswith("notifications/"):
                 return None
             else:
                 return _error(request_id, -32601, f"Method not found: {method}") if is_request else None
-        except Exception as exc:  # protocol-level failure, not a tool failure
+        except Exception as exc:  # noqa: BLE001 — protocol-level failure, not a tool failure
             _log(traceback.format_exc())
             return _error(request_id, -32603, f"{type(exc).__name__}: {exc}") if is_request else None
         return {"jsonrpc": "2.0", "id": request_id, "result": result} if is_request else None
@@ -1632,7 +1632,7 @@ class Server:
                     )
                 except StudioError as exc:
                     return _tool_error(f"{type(exc).__name__}: {exc}")
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001 — return tool exceptions as MCP isError payloads
                     _log(traceback.format_exc())
                     return _tool_error(f"{type(exc).__name__}: {exc}")
         finally:
@@ -1712,8 +1712,10 @@ def _tool_error(message: str) -> dict[str, Any]:
 
 def main(groups: str | Iterable[str] | None = None) -> int:
     try:
-        sys.stdin.reconfigure(encoding="utf-8")
-        sys.stdout.reconfigure(encoding="utf-8", newline="\n")
+        if hasattr(sys.stdin, "reconfigure"):
+            sys.stdin.reconfigure(encoding="utf-8")
+        if hasattr(sys.stdout, "reconfigure"):
+            sys.stdout.reconfigure(encoding="utf-8", newline="\n")
     except (AttributeError, OSError):
         pass
     selected = groups if groups is not None else os.environ.get("RBXMCP_TOOLS", "core")

@@ -35,9 +35,9 @@ class AdapterPort:
             timeout=timeout,
         )
         if isinstance(payload, str):
-            raise RuntimeError(f"Studio returned text instead of JSON: {payload[:300]}")
+            raise RuntimeError(f"Studio returned text instead of JSON: {payload[:300]}")  # noqa: TRY004
         if not isinstance(payload, dict):
-            raise RuntimeError(f"Studio returned {type(payload).__name__}, expected a JSON object")
+            raise RuntimeError(f"Studio returned {type(payload).__name__}, expected a JSON object")  # noqa: TRY004
         if payload.get("ok") is False:
             raise RuntimeError(str(payload.get("error") or payload))
         return payload

@@ -59,7 +59,8 @@ class StudioClient:
                         candidates.append(extra)
                 continue
             self.protocol = str(result.get("protocolVersion") or version)
-            self.server_info = result.get("serverInfo") if isinstance(result.get("serverInfo"), dict) else {}
+            server_info = result.get("serverInfo")
+            self.server_info = server_info if isinstance(server_info, dict) else {}
             self.transport.notify("notifications/initialized")
             return result
         raise StudioConnectionError(f"Studio MCP rejected every protocol version tried ({', '.join(tried)}). Last error: {last}")

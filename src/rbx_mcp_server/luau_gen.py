@@ -351,9 +351,8 @@ def _creates_in_loop(code: str, *, _stripped: str | None = None) -> bool:
                 stack.pop()
         elif word in ("function", "if"):
             stack.append((word, None))
-        elif word == "end":
-            if stack:
-                stack.pop()
+        elif word == "end" and stack:
+            stack.pop()
     return False
 
 

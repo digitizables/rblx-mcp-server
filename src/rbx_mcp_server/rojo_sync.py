@@ -78,6 +78,7 @@ def generate_sourcemap(project_dir: Path, project_file: str = "default.project.j
         text=True,
         encoding="utf-8",
         timeout=60,
+        check=False,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     if completed.returncode != 0:
@@ -393,7 +394,7 @@ def sync(
             try:
                 if playtest.state().playing:
                     playtest.stop()
-            except Exception:
+            except Exception:  # noqa: BLE001, S110 — best-effort stop before bulk sync
                 pass
 
     query = studio_scripts_luau(roots, [row.path for row in rows])
@@ -457,7 +458,7 @@ def sync(
                 report.unchanged.append(row.path)
             else:
                 report.written.append(row.path)
-        except Exception as exc:  # one bad file should not stop the rest
+        except Exception as exc:  # noqa: BLE001 — one bad file should not stop the rest
             report.errors.append(f"{row.path}: {type(exc).__name__}: {exc}")
 
     for path in sorted(set(studio) - wanted):
@@ -466,6 +467,6 @@ def sync(
             try:
                 agent.datamodel.destroy(path.removeprefix("game."), datamodel="Edit")
                 report.pruned.append(path)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 — continue pruning remaining stale scripts
                 report.errors.append(f"prune {path}: {type(exc).__name__}: {exc}")
     return report

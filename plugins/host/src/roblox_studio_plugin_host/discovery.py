@@ -104,7 +104,7 @@ def _from_entry_points() -> list[PluginRecord]:
         return []
     try:
         selected = entry_points()
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 — broken entry points should not break discovery
         return [_broken("entry-points", "", "entry-point", None, f"entry point scan failed: {exc}")]
     records: list[PluginRecord] = []
     seen_ids: set[str] = set()
@@ -128,7 +128,7 @@ def _from_entry_points() -> list[PluginRecord]:
                         version=manifest.version,
                     )
                 )
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 — isolate broken plugin load
                 name = getattr(entry, "name", "plugin")
                 records.append(_broken(str(name), "", f"entry-point:{getattr(entry, 'value', '')}", None, str(exc)))
     return records
@@ -174,7 +174,7 @@ def _from_folder(folder: Path) -> PluginRecord:
             path=str(folder),
             version=manifest.version,
         )
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 — isolate broken plugin folder
         return _broken(plugin_id, "", "path", str(folder), f"{type(exc).__name__}: {exc}")
 
 

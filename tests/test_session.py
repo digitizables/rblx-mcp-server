@@ -230,15 +230,15 @@ class CatalogAndTransportTests(unittest.TestCase):
         with mock.patch.dict("os.environ", {"RBXMCP_STUDIO_MCP_CMD": "custom-mcp --flag"}, clear=False):
             self.assertEqual(transport.default_command(), ["custom-mcp", "--flag"])
 
-        with mock.patch.dict("os.environ", {"HOME": "/Users/test"}, clear=True):
-            with (
-                mock.patch.object(transport.os, "name", "posix"),
-                mock.patch.object(transport.sys, "platform", "darwin"),
-                mock.patch("pathlib.Path.is_file", return_value=True),
-            ):
-                cmd = transport.default_command()
-                self.assertEqual(len(cmd), 1)
-                self.assertTrue(cmd[0].endswith("StudioMCP"))
+        with (
+            mock.patch.dict("os.environ", {"HOME": "/Users/test"}, clear=True),
+            mock.patch.object(transport.os, "name", "posix"),
+            mock.patch.object(transport.sys, "platform", "darwin"),
+            mock.patch("pathlib.Path.is_file", return_value=True),
+        ):
+            cmd = transport.default_command()
+            self.assertEqual(len(cmd), 1)
+            self.assertTrue(cmd[0].endswith("StudioMCP"))
 
     def test_short_stderr_tail_does_not_raise(self) -> None:
         from rbx_mcp_server.transport import StdioTransport
