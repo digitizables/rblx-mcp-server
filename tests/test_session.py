@@ -230,11 +230,28 @@ class CatalogAndTransportTests(unittest.TestCase):
         with mock.patch.dict("os.environ", {"RBXMCP_STUDIO_MCP_CMD": "custom-mcp --flag"}, clear=False):
             self.assertEqual(transport.default_command(), ["custom-mcp", "--flag"])
 
+        class _FakePath:
+            def __init__(self, raw: str) -> None:
+                self._raw = raw
+
+            @classmethod
+            def home(cls) -> _FakePath:
+                return cls("/Users/test")
+
+            def __truediv__(self, other: str) -> _FakePath:
+                return _FakePath(f"{self._raw}/{other}")
+
+            def is_file(self) -> bool:
+                return True
+
+            def __str__(self) -> str:
+                return self._raw
+
         with (
             mock.patch.dict("os.environ", {"HOME": "/Users/test"}, clear=True),
             mock.patch.object(transport.os, "name", "posix"),
             mock.patch.object(transport.sys, "platform", "darwin"),
-            mock.patch("pathlib.Path.is_file", return_value=True),
+            mock.patch.object(transport, "Path", _FakePath),
         ):
             cmd = transport.default_command()
             self.assertEqual(len(cmd), 1)
