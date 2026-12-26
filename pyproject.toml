@@ -3,17 +3,18 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "roblox-studio-adapter"
-version = "0.1.4"
-description = "Compatibility layer that lets an external agent drive the open Roblox Studio session through the built-in MCP server."
+name = "rbx-mcp-server"
+version = "0.2.0"
+description = "RbxMCP: an enhanced MCP server and Python toolkit for Roblox Studio."
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
 authors = [{ name = "Paul Beck" }]
-keywords = ["roblox", "roblox-studio", "mcp", "luau", "adapter"]
+keywords = ["roblox", "roblox-studio", "mcp", "mcp-server", "luau", "rojo", "rbxmcp"]
 classifiers = [
     "License :: OSI Approved :: MIT License",
     "Operating System :: Microsoft :: Windows",
+    "Operating System :: MacOS",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
@@ -23,13 +24,28 @@ classifiers = [
     "Topic :: Software Development :: Libraries :: Python Modules",
 ]
 
+[project.optional-dependencies]
+dev = ["ruff>=0.8", "mypy>=1.11"]
+
 [project.urls]
-Homepage = "https://github.com/digitizables/roblox-studio-adapter"
-Repository = "https://github.com/digitizables/roblox-studio-adapter"
-Documentation = "https://github.com/digitizables/roblox-studio-adapter/tree/main/docs"
+Homepage = "https://github.com/digitizables/rbx-mcp-server"
+Repository = "https://github.com/digitizables/rbx-mcp-server"
+Documentation = "https://github.com/digitizables/rbx-mcp-server/tree/main/docs"
 
 [project.scripts]
-roblox-studio-adapter = "roblox_studio_adapter.__main__:main"
+rbx-mcp-server = "rbx_mcp_server.__main__:main"
+rbxmcp = "rbx_mcp_server.__main__:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+rbx_mcp_server = ["py.typed"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py311"
+
+[tool.mypy]
+python_version = "3.11"
+ignore_missing_imports = true

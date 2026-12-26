@@ -1,6 +1,6 @@
 # roblox-studio-plugin-host
 
-A small host for packages that drive Roblox Studio through `roblox-studio-adapter`. It lists plugins, stores install state and configuration, and runs one command at a time. It does not generate terrain or know about voxels.
+A small host for packages that drive Roblox Studio through `rbx-mcp-server`. It lists plugins, stores install state and configuration, and runs one command at a time. It does not generate terrain or know about voxels.
 
 The first plugin built on this contract is [roblox-terrain](https://github.com/digitizables/roblox-terrain), in its own repository. Install this host, then install that package.
 
@@ -42,7 +42,7 @@ roblox-plugins ui
 
 ## Confirmation
 
-A command edits the open place only when it says so. If the command has an `apply` parameter, Studio opens only when `apply` is true. Otherwise `mutates_place` decides. The host still waits for `--yes` or `ROBLOX_STUDIO_CONFIRM=1` before it connects. The same phrase the adapter uses for edits.
+A command edits the open place only when it says so. If the command has an `apply` parameter, Studio opens only when `apply` is true. Otherwise `mutates_place` decides. The host still waits for `--yes`, `RBXMCP_CONFIRM=1`, or `ROBLOX_STUDIO_CONFIRM=1` before it connects.
 
 `apply` is not a config key. A saved config cannot turn the next dry run into a place edit.
 
@@ -63,4 +63,4 @@ plugins/example/plugin.json
 plugins/example/src/example_plugin/plugin.py   # PLUGIN = ...
 ```
 
-`plugin.json` is `{ "schema": 1, "id": "example", "module": "example_plugin.plugin", "attribute": "PLUGIN", "src": "src" }`. A packaged plugin can also publish the entry point group `roblox_studio.plugins`. The host keeps the plugin's `src` directory on `sys.path` after a successful load.
+`plugin.json` is `{ "schema": 1, "id": "example", "module": "example_plugin.plugin", "attribute": "PLUGIN", "src": "src" }`. A packaged plugin can also publish the entry point group `rbx_mcp_server.plugins` (legacy `roblox_studio.plugins` is also scanned). The host keeps the plugin's `src` directory on `sys.path` after a successful load.

@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import unittest
 
-from roblox_studio_adapter.errors import TerrainWriteUnconfirmed, TimeoutError
-from roblox_studio_adapter.services.terrain import run_terrain_write
-from roblox_studio_adapter.transport import StdioTransport
+from rbx_mcp_server.errors import TerrainWriteUnconfirmed, TimeoutError
+from rbx_mcp_server.services.terrain import run_terrain_write
+from rbx_mcp_server.transport import StdioTransport
 
 
 class StderrTailTests(unittest.TestCase):

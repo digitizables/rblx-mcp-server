@@ -5,20 +5,20 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "roblox-studio-plugin-host"
 version = "0.1.0"
-description = "Thin plugin host and terminal UI for packages that sit on roblox-studio-adapter."
+description = "Thin plugin host and terminal UI for packages that sit on rbx-mcp-server."
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
 authors = [{ name = "Paul Beck" }]
 keywords = ["roblox", "roblox-studio", "plugins"]
-dependencies = ["roblox-studio-adapter"]
+dependencies = ["rbx-mcp-server"]
 
 [project.scripts]
 roblox-plugins = "roblox_studio_plugin_host.__main__:main"
 
 [project.urls]
-Homepage = "https://github.com/digitizables/roblox-studio-adapter"
-Repository = "https://github.com/digitizables/roblox-studio-adapter"
+Homepage = "https://github.com/digitizables/rbx-mcp-server"
+Repository = "https://github.com/digitizables/rbx-mcp-server"
 
 [tool.setuptools.packages.find]
 where = ["src"]

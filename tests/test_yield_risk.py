@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import unittest
 
-from roblox_studio_adapter.luau_gen import yield_risk
+from rbx_mcp_server.luau_gen import yield_risk
 
 
 class YieldRiskTests(unittest.TestCase):

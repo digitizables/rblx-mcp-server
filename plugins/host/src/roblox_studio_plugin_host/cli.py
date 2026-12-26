@@ -26,7 +26,7 @@ def main(argv: list[str] | None = None) -> int:
         pass
     parser = argparse.ArgumentParser(
         prog="roblox-plugins",
-        description="Install and run plugins that drive Roblox Studio through roblox-studio-adapter.",
+        description="Install and run plugins that drive Roblox Studio through rbx-mcp-server.",
     )
     parser.add_argument("--version", action="version", version=__version__)
     parser.add_argument("--home", help="State directory. Defaults to %%USERPROFILE%%/.roblox-studio-plugins")
@@ -55,7 +55,7 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("name", help="Command name, for example generate_realistic_terrain")
     run.add_argument("--set", action="append", default=[], metavar="KEY=VALUE")
     run.add_argument("--apply", action="store_true", help="Ask the command to edit the open place.")
-    run.add_argument("--yes", action="store_true", help="Confirm a place edit. Same gate as ROBLOX_STUDIO_CONFIRM=1.")
+    run.add_argument("--yes", action="store_true", help="Confirm a place edit. Same gate as RBXMCP_CONFIRM=1 or ROBLOX_STUDIO_CONFIRM=1.")
     run.add_argument("--studio-name", help="Select the Studio whose name contains this text")
 
     sub.add_parser("ui", help="Numbered menu. Requires a terminal. Agents should use subcommands.")
@@ -121,7 +121,7 @@ def _list(home: PluginHome, as_json: bool) -> int:
         return 0
     if not rows:
         print("No plugins discovered.")
-        print("Drop a folder with plugin.json under plugins/, or install a package that publishes the roblox_studio.plugins entry point.")
+        print("Drop a folder with plugin.json under plugins/, or install a package that publishes the rbx_mcp_server.plugins (or legacy roblox_studio.plugins) entry point.")
         return 0
     print(f"{'id':16} {'version':10} {'state':12} summary")
     for row in rows:
@@ -259,7 +259,7 @@ def _run(home: PluginHome, args: argparse.Namespace, as_json: bool) -> int:
     params = coerce_params(command.parameters, _parse_sets(args.set))
     if args.apply:
         params["apply"] = True
-    confirmed = bool(args.yes) or os.environ.get("ROBLOX_STUDIO_CONFIRM") == "1"
+    confirmed = bool(args.yes) or os.environ.get("RBXMCP_CONFIRM") == "1" or os.environ.get("ROBLOX_STUDIO_CONFIRM") == "1"
     param_names = {param.name for param in command.parameters}
     if "apply" in param_names:
         wants_studio = bool(params.get("apply"))
@@ -354,7 +354,7 @@ def _ui(home: PluginHome) -> int:
                 studio_name=None,
             )
             if namespace.apply:
-                print("Set ROBLOX_STUDIO_CONFIRM=1 or answer yes to confirm.")
+                print("Set RBXMCP_CONFIRM=1 (or ROBLOX_STUDIO_CONFIRM=1) or answer yes to confirm.")
                 namespace.yes = input("confirm the edit? [y/N]: ").strip().lower() in {"y", "yes"}
             try:
                 _run(home, namespace, False)

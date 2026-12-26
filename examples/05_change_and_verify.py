@@ -1,21 +1,21 @@
 """Stop play, write a script, add a part, play, check Output, stop.
 
 This edits the open place and runs a solo playtest. It does not save or publish.
-Set ROBLOX_STUDIO_CONFIRM=1 to run it:
+Set RBXMCP_CONFIRM=1 to run it:
 
-    $env:ROBLOX_STUDIO_CONFIRM = "1"
+    $env:RBXMCP_CONFIRM = "1"
     python examples/05_change_and_verify.py
 """
 
 import os
 import sys
 
-from roblox_studio_adapter import RobloxStudio
+from rbx_mcp_server import RobloxStudio
 
 
 def main() -> None:
-    if os.environ.get("ROBLOX_STUDIO_CONFIRM") != "1":
-        print("Refusing to edit. Set ROBLOX_STUDIO_CONFIRM=1. Nothing was written.")
+    if os.environ.get("RBXMCP_CONFIRM") != "1" and os.environ.get("ROBLOX_STUDIO_CONFIRM") != "1":
+        print("Refusing to edit. Set RBXMCP_CONFIRM=1. Nothing was written.")
         sys.exit(2)
     with RobloxStudio.connect() as agent:
         result = agent.loop.change_and_verify(

@@ -5,13 +5,13 @@ import time
 import unittest
 from pathlib import Path
 
-from roblox_studio_adapter.catalog import static_tools
-from roblox_studio_adapter.evidence import SCHEMA, evidence_record
-from roblox_studio_adapter.parsers import parse_video_capture
-from roblox_studio_adapter.results import CheckResult, ConsoleDelta, PlaytestReport, ScriptWriteResult, StudioState
-from roblox_studio_adapter.services.playtest import PlaytestService
-from roblox_studio_adapter.session import Session
-from roblox_studio_adapter.workflows import Loop
+from rbx_mcp_server.catalog import static_tools
+from rbx_mcp_server.evidence import SCHEMA, evidence_record
+from rbx_mcp_server.parsers import parse_video_capture
+from rbx_mcp_server.results import CheckResult, ConsoleDelta, PlaytestReport, ScriptWriteResult, StudioState
+from rbx_mcp_server.services.playtest import PlaytestService
+from rbx_mcp_server.session import Session
+from rbx_mcp_server.workflows import Loop
 
 _EDIT = "- Current Studio Mode: Edit\n- Available DataModels: Edit\n- Focused DataModel in the viewport: Edit\n"
 _PLAY = "- Current Studio Mode: Play\n- Available DataModels: Client, Server\n- Focused DataModel in the viewport: Client\n"
@@ -77,7 +77,7 @@ class PlayClient:
 
 
 def ToolResultSafe(name: str, text: str):
-    from roblox_studio_adapter.results import ToolResult
+    from rbx_mcp_server.results import ToolResult
 
     return ToolResult(name=name, text=text)
 

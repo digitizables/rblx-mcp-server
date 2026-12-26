@@ -5,7 +5,7 @@ Run from the repo with PYTHONPATH=src, or after `pip install -e .`:
     python examples/01_list_studios.py
 """
 
-from roblox_studio_adapter import RobloxStudio
+from rbx_mcp_server import RobloxStudio
 
 
 def main() -> None:

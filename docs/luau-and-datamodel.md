@@ -90,7 +90,7 @@ end
 }
 ```
 
-Numbers that are whole become Luau integers (`Vector3.new(4, 1, 4)`). Enums are `{"enum": "Material", "name": "Neon"}` when you need one. See `luau_literal` in `luau_gen.py` for Vector2, UDim2, Color3, and CFrame.
+Numbers that are whole become Luau integers (`Vector3.new(4, 1, 4)`). Both explicit `{"type": "..."}` dicts and shorthand forms (`{"x", "y", "z"}` for `Vector3`, `{"x", "y"}` for `Vector2`, `{"r", "g", "b"}` for `Color3`, `{"enum": "Material", "name": "Neon"}` for enums, `{"position": ..., "angles_deg": ...}` or `{"position": ..., "look_at": ...}` for `CFrame`) are supported. `Color3` auto-infers `Color3.new` when all channels are in `0–1` and `Color3.fromRGB` when any channel exceeds `1` (or set `"scale": "unit"` / `"rgb"`). Also supported: `UDim`, `UDim2`, `NumberRange`, `NumberSequence`, `ColorSequence`, `BrickColor`, and optional `"tags": [...]` for `CollectionService:AddTag`. Edit-mode `apply` and `destroy` calls are wrapped in `ChangeHistoryService` undo recordings by default.
 
 ## Replication checklist
 

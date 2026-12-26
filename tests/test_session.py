@@ -4,8 +4,8 @@ import time
 import unittest
 from unittest import mock
 
-from roblox_studio_adapter.catalog import static_tools
-from roblox_studio_adapter.errors import (
+from rbx_mcp_server.catalog import static_tools
+from rbx_mcp_server.errors import (
     AmbiguousOutcome,
     AmbiguousStudioError,
     ModeError,
@@ -13,8 +13,8 @@ from roblox_studio_adapter.errors import (
     StudioConnectionError,
     ToolFailed,
 )
-from roblox_studio_adapter.results import StudioState, ToolResult
-from roblox_studio_adapter.session import Session
+from rbx_mcp_server.results import StudioState, ToolResult
+from rbx_mcp_server.session import Session
 
 _EDIT = "- Current Studio Mode: Edit\n- Available DataModels: Edit\n- Focused DataModel in the viewport: Edit\n"
 _PLAY = "- Current Studio Mode: Play\n- Available DataModels: Client, Server\n- Focused DataModel in the viewport: Client\n"
@@ -119,9 +119,9 @@ class _StudioList(FakeClient):
 
 class ConnectCleanupTests(unittest.TestCase):
     def _connect(self, client: FakeClient):
-        from roblox_studio_adapter.agent import RobloxStudio
+        from rbx_mcp_server.agent import RobloxStudio
 
-        with mock.patch("roblox_studio_adapter.agent.StudioClient.launch", return_value=client):
+        with mock.patch("rbx_mcp_server.agent.StudioClient.launch", return_value=client):
             return RobloxStudio.connect()
 
     def test_select_failure_closes_the_client(self) -> None:
@@ -142,6 +142,103 @@ class ConnectCleanupTests(unittest.TestCase):
         self.assertEqual(agent.session.studio_id, "one")
         agent.close()
         self.assertTrue(client.closed)
+
+    def test_connect_auto_select_false_with_multiple_studios(self) -> None:
+        from rbx_mcp_server.agent import RobloxStudio
+
+        client = FakeClient()
+        with mock.patch("rbx_mcp_server.agent.StudioClient.launch", return_value=client):
+            agent = RobloxStudio.connect(auto_select=False)
+        self.assertFalse(client.closed)
+        self.assertIsNone(agent.session.studio_id)
+        agent.close()
+
+
+class CatalogAndTransportTests(unittest.TestCase):
+    def test_unknown_tool_defaults_to_mutation_unless_read_only_hint(self) -> None:
+        from rbx_mcp_server.catalog import Registry
+
+        registry = Registry()
+        registry.refresh([
+            {"name": "mystery_write", "description": "no hint"},
+            {"name": "mystery_read", "description": "read only", "annotations": {"readOnlyHint": True}},
+        ])
+        w = registry.get("mystery_write")
+        r = registry.get("mystery_read")
+        self.assertEqual(w.retry, "mutation")
+        self.assertTrue(w.mutates)
+        self.assertEqual(r.retry, "read")
+        self.assertFalse(r.mutates)
+
+    def test_new_studio_tools_and_skill_aliases(self) -> None:
+        from rbx_mcp_server.catalog import Registry, static_tools
+
+        tools = static_tools()
+        for name in (
+            "get_best_practices",
+            "get_permissions",
+            "request_permission_change",
+            "list_place",
+            "open_place",
+            "close_place",
+            "list_plugin_guis",
+            "capture_plugin_gui",
+            "list_roblox_skills",
+            "get_roblox_skill",
+            "generate_animation",
+            "generate_avatar",
+        ):
+            self.assertIn(name, tools)
+            self.assertFalse(tools[name].documented_only)
+
+        registry = Registry()
+        registry.refresh([{"name": "list_roblox_skills"}, {"name": "get_roblox_skill"}])
+        self.assertEqual(registry.get("list_skills").name, "list_roblox_skills")
+        self.assertEqual(registry.get("skill").name, "get_roblox_skill")
+
+        legacy = Registry()
+        legacy.refresh([{"name": "list_skills"}, {"name": "skill"}])
+        self.assertEqual(legacy.get("list_roblox_skills").name, "list_skills")
+        self.assertEqual(legacy.get("get_roblox_skill").name, "skill")
+
+    def test_close_place_clears_studio_id(self) -> None:
+        client = FakeClient()
+        session = Session(client)  # type: ignore[arg-type]
+        session.start()
+        session.studio_id = "one"
+        session.call("close_place", {})
+        self.assertIsNone(session.studio_id)
+
+    def test_script_write_skips_ensure_folders_for_existing_script(self) -> None:
+        from rbx_mcp_server.services.scripts import ScriptService
+
+        client = FakeClient()
+        session = Session(client)  # type: ignore[arg-type]
+        session.start()
+        session.studio_id = "one"
+        session._state = StudioState(mode="Edit", available=("Edit",), focused="Edit", playing=False, raw_text=_EDIT)
+        session._state_at = time.monotonic()
+        service = ScriptService(session)
+        service.write("game.ServerScriptService.Folder.Existing", "print('updated')\n")
+        called_tools = [name for name, _args in client.calls]
+        self.assertNotIn("execute_luau", called_tools)
+        self.assertIn("multi_edit", called_tools)
+
+    def test_transport_default_command_macos_and_override(self) -> None:
+        from rbx_mcp_server import transport
+
+        with mock.patch.dict("os.environ", {"RBXMCP_STUDIO_MCP_CMD": "custom-mcp --flag"}, clear=False):
+            self.assertEqual(transport.default_command(), ["custom-mcp", "--flag"])
+
+        with mock.patch.dict("os.environ", {"HOME": "/Users/test"}, clear=True):
+            with (
+                mock.patch.object(transport.os, "name", "posix"),
+                mock.patch.object(transport.sys, "platform", "darwin"),
+                mock.patch("pathlib.Path.is_file", return_value=True),
+            ):
+                cmd = transport.default_command()
+                self.assertEqual(len(cmd), 1)
+                self.assertTrue(cmd[0].endswith("StudioMCP"))
 
 
 if __name__ == "__main__":

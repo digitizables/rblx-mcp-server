@@ -1,9 +1,9 @@
 # Agent playbook
 
-Use this order. It matches `python -m roblox_studio_adapter steps` and the constraints on the MCP tools.
+Use this order. It matches `python -m rbx_mcp_server steps` and the constraints on the MCP tools.
 
 1. List Studio windows. If several are open, ask which place. Do not pick one by being first.
-2. Load the Studio skill that matches the task (`agent.skills.list()`, then `agent.skills.load(name)` or `ensure`). The built-in names observed were `rbx-debug`, `rbx-docs-search`, `rbx-scene-analysis`, `rbx-unit-test`, `rbx-permissions`, `rbx-open-cloud-usage`, `rbx-import-asset`, `rbx-perf-profiling`, `rbx-network-simulator`, `rbx-device-simulator-lua`, `rbx-instrument-analytics`, `rbx-configs-experimentation`, `rbx-create-skill`. A custom skill cannot start with `rbx-`. A user copy of a built-in skill stops receiving Roblox's updates.
+2. Check current Roblox best practices and load the Studio skill that matches the task (`agent.docs.best_practices()`, `agent.skills.list()`, then `agent.skills.load(name)` or `ensure` — or the `roblox_guidance` MCP tool). The 16 built-in skills observed are `rbx-configs-experimentation`, `rbx-create-skill`, `rbx-debug`, `rbx-device-simulator-lua`, `rbx-docs-search`, `rbx-generate-animation`, `rbx-import-asset`, `rbx-instrument-analytics`, `rbx-network-simulator`, `rbx-open-cloud-usage`, `rbx-perf-profiling`, `rbx-permissions`, `rbx-scene-analysis`, `rbx-server-authority-helper`, `rbx-ugc-validation`, `rbx-unit-test`. A custom skill cannot start with `rbx-`. A user copy of a built-in skill stops receiving Roblox's updates.
 3. Before you call an API from memory, `agent.docs.latest_features()` and `agent.docs.search(question)`. Then `agent.docs.read(url)` or `agent.docs.engine_class("Part")`. Search goes to `/docs/api/search` over HTTPS because `http_get` rejects that URL. Page reads go through Studio's `http_get` when a session is connected.
 4. Explore with `agent.loop.explore()` or `datamodel.overview()`. Do not request the whole DataModel in one `search_game_tree`. The tool truncates, and most of a full dump is services you already know.
 5. Edit in Edit mode. `scripts.write` and `scripts.replace` stop a playtest because `multi_edit` cannot run while playing. `datamodel.apply` targets Edit.
@@ -11,7 +11,7 @@ Use this order. It matches `python -m roblox_studio_adapter steps` and the const
 7. Screenshot for a still. Record video only when the question is motion, timing, stutter, or flicker. Video is Client-only and is heavier than a screenshot.
 8. Stop before the next edit. Instances created during play are gone after stop. StarterPlayer, StarterGui, and StarterPack are copied at runtime. Change the starter, not the copy inside the player.
 9. Save only when the person asked. `agent.save()` never publishes. If status is `NeedsUserAction`, stop and tell the person. If notes fail to save, do not save again just to retry the notes.
-10. For Open Cloud, call `agent.cloud.invoke` with a path such as `/cloud/v2/universes/123`. A 403 means the scope is off in Assistant → MCP Permissions. Tell the person. The agent cannot enable it. Unpublished places cannot use Open Cloud.
+10. For Open Cloud, call `agent.cloud.invoke` with a path such as `/cloud/v2/universes/123`. Use `agent.cloud.get_permissions()` to inspect granted scopes and `agent.cloud.request_permission_change(...)` to prompt the user in Studio when a scope is missing. A 403 means the scope is off in Assistant → MCP Permissions. Unpublished places cannot use Open Cloud.
 
 ## Path dialects
 

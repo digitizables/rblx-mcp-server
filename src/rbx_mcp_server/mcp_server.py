@@ -1,0 +1,1433 @@
+"""RbxMCP: enhanced MCP server over stdio for Roblox Studio.
+
+Turns Studio's built-in MCP server into a higher-leverage, safer tool surface
+for MCP hosts (Claude Code, Cursor, Antigravity, custom agents):
+
+    python -m rbx_mcp_server mcp
+    rbxmcp mcp --tools core,cloud,assets
+
+Features over raw Studio MCP:
+- Curated core toolset (19 tools) plus opt-in groups (cloud, assets, input,
+  places, plugins) instead of dumping ~50 low-level schemas into context.
+- Multi-window studio_status + select_studio (no deadlock when 2+ windows are open).
+- Automatic ChangeHistoryService undo waypoints for instance batches and deletes.
+- Structured playtest evidence records with Server/Client probes before stop.
+- Fast incremental Rojo sync (skips unchanged scripts without extra RPCs).
+- Unified roblox_guidance (best practices, skills, docs search/read, latest features).
+- Full MCP annotations, structuredContent, progress notifications, resources, and prompts.
+
+Protocol: newline-delimited JSON-RPC 2.0 on stdin/stdout. Only protocol frames
+go to stdout; logs go to stderr. Standard library only.
+"""
+
+from __future__ import annotations
+
+import base64
+import contextvars
+import json
+import os
+import sys
+import threading
+import traceback
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from rbx_mcp_server import __version__
+from rbx_mcp_server.results import plain
+
+PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
+SERVER_NAME = "rbx-mcp-server"
+TOOL_GROUPS = ("core", "cloud", "assets", "input", "places", "plugins")
+
+ENABLE_HINT = (
+    "No Roblox Studio window is offering itself to MCP. In Studio: Assistant → … → "
+    "Manage MCP Servers → Enable Studio as MCP server. Then call studio_status again."
+)
+
+ProgressFn = Callable[[float, float | None, str], None]
+_current_progress: contextvars.ContextVar[ProgressFn | None] = contextvars.ContextVar(
+    "rbxmcp_progress", default=None
+)
+
+
+def _log(message: str) -> None:
+    print(f"[{SERVER_NAME}] {message}", file=sys.stderr, flush=True)
+
+
+def _emit_progress(progress: float, total: float | None = None, message: str = "") -> None:
+    cb = _current_progress.get()
+    if cb is not None:
+        cb(progress, total, message)
+
+
+def _artifacts_dir() -> Path:
+    for env in ("RBXMCP_ARTIFACTS", "ROBLOX_STUDIO_ARTIFACTS"):
+        configured = os.environ.get(env)
+        if configured:
+            return Path(configured)
+    if os.name == "nt":
+        base = os.environ.get("LOCALAPPDATA") or str(Path.home())
+        return Path(base) / SERVER_NAME / "artifacts"
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / SERVER_NAME / "artifacts"
+    xdg = os.environ.get("XDG_DATA_HOME")
+    base_dir = Path(xdg) if xdg else Path.home() / ".local" / "share"
+    return base_dir / SERVER_NAME / "artifacts"
+
+
+def _studio_name() -> str | None:
+    return os.environ.get("RBXMCP_STUDIO_NAME") or os.environ.get("ROBLOX_STUDIO_NAME") or None
+
+
+class Connection:
+    """One lazily opened RobloxStudio, reopened after a dropped pipe."""
+
+    def __init__(self, factory: Callable[[], Any] | None = None) -> None:
+        self._factory = factory or self._connect
+        self._agent: Any = None
+
+    @staticmethod
+    def _connect() -> Any:
+        from rbx_mcp_server.agent import RobloxStudio
+
+        return RobloxStudio.connect(
+            artifacts_dir=_artifacts_dir(),
+            name_contains=_studio_name(),
+            auto_select=False,
+        )
+
+    def agent(self) -> Any:
+        if self._agent is None:
+            self._agent = self._factory()
+        return self._agent
+
+    def drop(self) -> None:
+        if self._agent is not None:
+            try:
+                self._agent.close()
+            except Exception:  # closing a dead pipe can fail; nothing to recover
+                pass
+        self._agent = None
+
+
+@dataclass
+class ToolOutput:
+    """Content blocks paired with an optional structuredContent dict (MCP 2025-06-18+)."""
+
+    content: list[dict[str, Any]]
+    structured: dict[str, Any] | None = None
+
+
+@dataclass
+class Tool:
+    name: str
+    description: str
+    schema: dict[str, Any]
+    handler: Callable[[Any, dict[str, Any]], list[dict[str, Any]] | ToolOutput]
+    read_only: bool = False
+    destructive: bool = False
+    idempotent: bool = False
+    open_world: bool = False
+    allow_unselected: bool = False
+
+
+def _text(value: Any) -> list[dict[str, Any]]:
+    if isinstance(value, str):
+        return [{"type": "text", "text": value}]
+    return [{"type": "text", "text": json.dumps(value, indent=2, default=_plain_default)}]
+
+
+def _json_output(data: dict[str, Any], extra_blocks: list[dict[str, Any]] | None = None) -> ToolOutput:
+    blocks = _text(data)
+    if extra_blocks:
+        blocks.extend(extra_blocks)
+    return ToolOutput(content=blocks, structured=_to_jsonable(data))
+
+
+def _to_jsonable(value: Any) -> Any:
+    return json.loads(json.dumps(value, default=_plain_default))
+
+
+def _plain_default(value: Any) -> Any:
+    converted = plain(value)
+    if converted is value:
+        return str(value)
+    return converted
+
+
+def _images(paths: list[str]) -> list[dict[str, Any]]:
+    blocks: list[dict[str, Any]] = []
+    for path in paths:
+        file = Path(path)
+        if not file.is_file():
+            continue
+        mime = "image/jpeg" if file.suffix.lower() in {".jpg", ".jpeg"} else "image/png"
+        blocks.append(
+            {"type": "image", "data": base64.b64encode(file.read_bytes()).decode("ascii"), "mimeType": mime}
+        )
+    return blocks
+
+
+def _obj(properties: dict[str, Any], required: list[str] | None = None) -> dict[str, Any]:
+    schema: dict[str, Any] = {"type": "object", "properties": properties, "additionalProperties": False}
+    if required:
+        schema["required"] = required
+    return schema
+
+
+_STR = {"type": "string"}
+_NUM = {"type": "number"}
+_INT = {"type": "integer"}
+_BOOL = {"type": "boolean"}
+_STRS = {"type": "array", "items": {"type": "string"}}
+_VEC3_ARR = {"type": "array", "items": _NUM, "minItems": 3, "maxItems": 3}
+_DATAMODEL = {
+    "type": "string",
+    "enum": ["Edit", "Server", "Client"],
+    "description": "Which datamodel during play. Leave empty in Edit mode.",
+}
+
+_INSTANCE_SPEC_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "parent": {"type": "string", "description": "Tree path without 'game.' prefix (e.g. 'Workspace')."},
+        "name": {"type": "string"},
+        "class_name": {"type": "string", "description": "Roblox Instance ClassName (e.g. 'Part', 'Folder')."},
+        "properties": {
+            "type": "object",
+            "description": (
+                "Property map. Supports primitives, Vector3 {x,y,z}, Vector2 {x,y}, "
+                "Color3 {r,g,b} (0-1 or 0-255, or explicit scale: 'unit'|'rgb'), "
+                "CFrame {position, angles_deg?|look_at?|components?}, UDim, UDim2, "
+                "NumberRange, NumberSequence, ColorSequence, BrickColor, and 'Enum.X.Y'."
+            ),
+        },
+        "attributes": {"type": "object"},
+        "tags": {"type": "array", "items": {"type": "string"}},
+    },
+    "required": ["parent", "name", "class_name"],
+}
+
+_PROBE_SPEC_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "id": {"type": "string", "minLength": 1},
+        "expression": {"type": "string", "description": "Single-line Luau expression to evaluate."},
+        "datamodel": {"type": "string", "enum": ["Server", "Client"]},
+        "equals": {"description": "Optional expected JSON value."},
+    },
+    "required": ["id", "expression", "datamodel"],
+}
+
+
+# --- core handlers --------------------------------------------------------
+
+
+def _status_payload(agent: Any) -> dict[str, Any]:
+    studios = agent.studios()
+    selected_id = getattr(agent.session, "studio_id", None)
+    state_dict: dict[str, Any] | None = None
+    hint: str | None = None
+    if not studios:
+        hint = ENABLE_HINT
+    elif selected_id:
+        try:
+            state = agent.playtest.state()
+            state_dict = {"mode": state.mode, "playing": state.playing, "available": list(state.available)}
+        except Exception as exc:
+            hint = f"Could not read studio state: {exc}"
+    elif len(studios) > 1:
+        hint = "Multiple Studio windows are open. Call select_studio with studio_id, name_contains, or place_id."
+    else:
+        hint = "Call select_studio to choose a Studio window."
+    registry = agent.session.registry
+    payload: dict[str, Any] = {
+        "studios": [
+            {"name": s.name, "id": s.id, "mode": s.mode, "place_id": s.place_id}
+            for s in studios
+        ],
+        "selected_studio_id": selected_id,
+        "state": state_dict,
+        "tools_advertised": len(registry.names()),
+        "catalog_missing": registry.missing_from_live(),
+        "no_overlay": registry.unknown_to_overlay(),
+    }
+    if hint:
+        payload["hint"] = hint
+    return payload
+
+
+def _status(agent: Any, _: dict[str, Any]) -> ToolOutput:
+    return _json_output(_status_payload(agent))
+
+
+def _select_studio(agent: Any, args: dict[str, Any]) -> ToolOutput:
+    chosen = agent.select(
+        studio_id=args.get("studio_id") or None,
+        place_id=args.get("place_id") or None,
+        name_contains=args.get("name_contains") or None,
+    )
+    state = agent.playtest.state()
+    return _json_output({
+        "selected": {
+            "id": chosen.id,
+            "name": chosen.name,
+            "mode": chosen.mode,
+            "place_id": chosen.place_id,
+        },
+        "state": {"mode": state.mode, "playing": state.playing, "available": list(state.available)},
+    })
+
+
+def _tree(agent: Any, args: dict[str, Any]) -> list[dict[str, Any]]:
+    if args.get("overview"):
+        pages = agent.datamodel.overview(datamodel=args.get("datamodel"))
+        sections: list[str] = []
+        for service, page in pages.items():
+            rows = [
+                f"  {n.full_path} [{n.class_name}]" + (f"  ({n.child_summary})" if n.child_summary else "")
+                for n in page.nodes
+            ]
+            flag = " (truncated)" if page.truncated else ""
+            sections.append(f"{service}: {len(rows)} nodes{flag}\n" + "\n".join(rows))
+        return _text("\n\n".join(sections) or "(empty overview)")
+    page = agent.datamodel.tree(
+        args.get("path") or None,
+        instance_type=args.get("instance_type"),
+        keywords=args.get("keywords"),
+        max_depth=int(args.get("depth", 2)),
+        head_limit=int(args.get("head_limit", 120)),
+        datamodel=args.get("datamodel"),
+    )
+    rows = [
+        f"{n.full_path} [{n.class_name}]" + (f"  ({n.child_summary})" if n.child_summary else "")
+        for n in page.nodes
+    ]
+    header = (
+        f"{len(rows)} nodes"
+        + (" (truncated)" if page.truncated else "")
+        + (f" — {page.note}" if page.note else "")
+    )
+    return _text(header + "\n" + "\n".join(rows))
+
+
+def _inspect(agent: Any, args: dict[str, Any]) -> ToolOutput:
+    path = args["path"]
+    names = args.get("properties") or []
+    if names:
+        props = agent.datamodel.read_properties(path, names, datamodel=args.get("datamodel"))
+        return _json_output({"path": path, "properties": props})
+    result = agent.datamodel.inspect(path)
+    return _json_output({"matches": result.matches, "truncated": result.truncated_matches})
+
+
+def _luau(agent: Any, args: dict[str, Any]) -> list[dict[str, Any]]:
+    text = agent.luau.run(
+        args["code"],
+        datamodel=args.get("datamodel"),
+        allow_unyielding=bool(args.get("allow_unyielding", False)),
+        timeout=args.get("timeout"),
+        undo_name=args.get("undo_name") or None,
+    )
+    return _text(text or "(no output)")
+
+
+def _script_read(agent: Any, args: dict[str, Any]) -> list[dict[str, Any]]:
+    document = agent.scripts.read(args["path"], start=args.get("start"), end=args.get("end"))
+    return _text(document.source)
+
+
+def _script_search(agent: Any, args: dict[str, Any]) -> list[dict[str, Any]]:
+    mode = args.get("mode", "grep")
+    query = args["query"]
+    if mode == "find":
+        return _text(agent.scripts.find(query) or "No matches found.")
+    literal = bool(args.get("literal", True))
+    return _text(agent.scripts.grep(query, literal=literal) or "No matches found.")
+
+
+def _script_write(agent: Any, args: dict[str, Any]) -> ToolOutput:
+    result = agent.scripts.write(args["path"], args["source"], class_name=args.get("class_name") or "auto")
+    return _json_output(plain(result))
+
+
+def _script_replace(agent: Any, args: dict[str, Any]) -> ToolOutput:
+    result = agent.scripts.replace(
+        args["path"], args["old"], args["new"], replace_all=bool(args.get("replace_all"))
+    )
+    return _json_output(plain(result))
+
+
+def _apply(agent: Any, args: dict[str, Any]) -> ToolOutput:
+    kwargs: dict[str, Any] = {
+        "chunk_size": int(args.get("chunk_size", 50)),
+        "datamodel": args.get("datamodel"),
+    }
+    if "undo_name" in args:
+        kwargs["undo_name"] = args["undo_name"] or None
+    made = agent.datamodel.apply(args["instances"], **kwargs)
+    return _json_output({"created_or_updated": made})
+
+
+def _destroy(agent: Any, args: dict[str, Any]) -> ToolOutput:
+    kwargs: dict[str, Any] = {"datamodel": args.get("datamodel")}
+    if "undo_name" in args:
+        kwargs["undo_name"] = args["undo_name"] or None
+    return _json_output({"destroyed": agent.datamodel.destroy(args["path"], **kwargs)})
+
+
+def _playtest(agent: Any, args: dict[str, Any]) -> ToolOutput:
+    from rbx_mcp_server.evidence import evidence_record
+
+    seconds = float(args.get("seconds", 4))
+    _emit_progress(0, 3, f"Running playtest ({seconds:.1f}s)")
+    report = agent.playtest.run(
+        seconds=seconds,
+        screenshot=bool(args.get("screenshot", True)),
+        stop=bool(args.get("stop", True)),
+        expect_contains=args.get("expect_contains") or None,
+        expect_absent=args.get("expect_absent") or None,
+        forbid_errors=bool(args.get("forbid_errors", True)),
+        probes=args.get("probes") or None,
+    )
+    _emit_progress(2, 3, "Building evidence record")
+    record = evidence_record(report, studio_id=getattr(agent.session, "studio_id", None))
+    _emit_progress(3, 3, "Playtest complete")
+    return _json_output(record, extra_blocks=_images(report.screenshots))
+
+
+def _screenshot(agent: Any, args: dict[str, Any]) -> list[dict[str, Any]]:
+    position = args.get("position")
+    look_at = args.get("look_at")
+    paths = agent.capture.screenshot(
+        position=tuple(position) if position else None,
+        look_at=tuple(look_at) if look_at else None,
+    )
+    blocks = _images(paths)
+    return blocks or _text("Studio returned no image.")
+
+
+def _console(agent: Any, args: dict[str, Any]) -> list[dict[str, Any]]:
+    if args.get("since_last", True):
+        delta = agent.playtest.console_since_snapshot()
+        return _text(delta.text or "(no new output)")
+    return _text(agent.playtest.console())
+
+
+def _play(agent: Any, args: dict[str, Any]) -> ToolOutput:
+    if args.get("start", True):
+        agent.playtest.start()
+    else:
+        agent.playtest.stop()
+    state = agent.playtest.state()
+    return _json_output({"mode": state.mode, "playing": state.playing})
+
+
+def _roblox_guidance(agent: Any, args: dict[str, Any]) -> ToolOutput | list[dict[str, Any]]:
+    action = args["action"]
+    if action == "best_practices":
+        text = agent.docs.best_practices(query=args.get("query") or None, area=args.get("area") or None)
+        return _text(text)
+    if action == "list_skills":
+        return _text(agent.skills.list())
+    if action == "get_skill":
+        skill_name = args.get("skill_name")
+        if not skill_name:
+            raise ValueError("skill_name is required for action='get_skill'")
+        return _text(agent.skills.load(skill_name))
+    if action == "docs_search":
+        query = args.get("query")
+        if not query:
+            raise ValueError("query is required for action='docs_search'")
+        return _json_output(agent.docs.search(query, limit=int(args.get("limit", 8))))
+    if action == "docs_read":
+        url = args.get("url")
+        if not url:
+            raise ValueError("url is required for action='docs_read'")
+        text = agent.docs.read(url, query=args.get("query") or None, context_lines=args.get("context_lines"))
+        return _text(text)
+    if action == "latest_features":
+        return _json_output(agent.docs.latest_features())
+    raise ValueError(f"Unknown roblox_guidance action: {action!r}")
+
+
+def _rojo_sync(agent: Any, args: dict[str, Any]) -> ToolOutput:
+    from rbx_mcp_server.rojo_sync import sync
+
+    project = Path(args.get("project_dir") or os.environ.get("ROJO_PROJECT_DIR") or os.getcwd())
+    project_file = args.get("project_file") or "default.project.json"
+    dry_run = bool(args.get("dry_run"))
+    if not dry_run and agent.playtest.state().playing:
+        agent.playtest.stop()
+
+    def on_progress(index: int, total: int, script_path: str) -> None:
+        _emit_progress(index, total, f"Syncing {script_path}")
+
+    report = sync(
+        agent,
+        project,
+        project_file=project_file,
+        dry_run=dry_run,
+        prune=bool(args.get("prune")),
+        force=bool(args.get("force")),
+        progress=on_progress,
+    )
+    return _json_output({"summary": report.summary(), "report": plain(report)})
+
+
+def _raw(agent: Any, args: dict[str, Any]) -> list[dict[str, Any]]:
+    kwargs: dict[str, Any] = {}
+    if args.get("datamodel"):
+        kwargs["datamodel"] = args["datamodel"]
+    if args.get("timeout"):
+        kwargs["timeout"] = float(args["timeout"])
+    result = agent.call(args["tool"], args.get("arguments") or {}, **kwargs)
+    blocks = _text(result.text or "(empty)")
+    return blocks + _images(list(getattr(result, "image_paths", []) or []))
+
+
+def _brief(agent: Any, _: dict[str, Any]) -> list[dict[str, Any]]:
+    return _text(agent.context.brief())
+
+
+# --- optional group handlers ----------------------------------------------
+
+
+def _open_cloud(agent: Any, args: dict[str, Any]) -> ToolOutput:
+    action = args["action"]
+    if action == "get_permissions":
+        return _json_output(agent.cloud.get_permissions(experience_id=args.get("experience_id")))
+    if action == "request_permission_change":
+        permission = args.get("permission")
+        reason = args.get("reason")
+        if not permission or not reason:
+            raise ValueError("permission and reason are required for request_permission_change")
+        return _json_output(
+            agent.cloud.request_permission_change(
+                permission,
+                allowed=bool(args.get("allowed", True)),
+                reason=reason,
+                experience_id=args.get("experience_id"),
+            )
+        )
+    if action == "invoke":
+        method = args.get("method")
+        endpoint = args.get("endpoint")
+        if not method or not endpoint:
+            raise ValueError("method and endpoint are required for action='invoke'")
+        body = args.get("body")
+        if isinstance(body, (dict, list)):
+            body = json.dumps(body)
+        return _json_output(
+            agent.cloud.invoke(
+                method,
+                endpoint,
+                body=body,
+                scopes=args.get("scopes") or None,
+                allow_high_risk=bool(args.get("allow_high_risk", False)),
+            )
+        )
+    raise ValueError(f"Unknown open_cloud action: {action!r}")
+
+
+def _asset_search(agent: Any, args: dict[str, Any]) -> ToolOutput:
+    filters = {k: v for k, v in args.items() if k != "query" and v is not None}
+    result = agent.assets.search(args.get("query", ""), **filters)
+    return _json_output(result if isinstance(result, dict) else {"results": result})
+
+
+def _asset_insert(agent: Any, args: dict[str, Any]) -> list[dict[str, Any]]:
+    text = agent.assets.insert(
+        args["asset_id"],
+        name=args.get("name"),
+        asset_type=args.get("asset_type"),
+        parent=args.get("parent"),
+    )
+    return _text(text)
+
+
+def _asset_generate(agent: Any, args: dict[str, Any]) -> ToolOutput:
+    kind = args["kind"]
+    wait = bool(args.get("wait", True))
+    timeout = float(args.get("timeout", 300))
+    _emit_progress(0, 1, f"Generating {kind}")
+    if kind == "material":
+        result = agent.assets.generate_material(
+            material_id=args.get("material_id") or args["prompt"][:32].replace(" ", "_"),
+            description=args["prompt"],
+            base_material=args.get("base_material") or "Plastic",
+            pattern=args.get("pattern") or "Regular",
+            wait=wait,
+            timeout=timeout,
+        )
+    elif kind == "mesh":
+        result = agent.assets.generate_mesh(args["prompt"], wait=wait, timeout=timeout)
+    elif kind == "procedural_model":
+        result = agent.assets.generate_procedural_model(
+            args["prompt"], image_uri=args.get("image_uri"), wait=wait, timeout=timeout
+        )
+    else:
+        raise ValueError(f"Unknown asset kind: {kind!r}")
+    _emit_progress(1, 1, f"Generated {kind}")
+    return _json_output(result if isinstance(result, dict) else {"result": result})
+
+
+def _input_sim(agent: Any, args: dict[str, Any]) -> list[dict[str, Any]]:
+    action = args["action"]
+    if action == "press":
+        if not args.get("key"):
+            raise ValueError("key is required for action='press'")
+        return _text(
+            agent.input.press(
+                args["key"],
+                times=int(args.get("times", 1)),
+                target=args.get("instance_path"),
+                gap_ms=float(args.get("gap_ms", 30)),
+            )
+        )
+    if action == "type_text":
+        if args.get("text") is None:
+            raise ValueError("text is required for action='type_text'")
+        return _text(agent.input.type_text(args["text"], target=args.get("instance_path")))
+    if action == "click":
+        return _text(
+            agent.input.click(
+                instance_path=args.get("instance_path"),
+                x=args.get("x"),
+                y=args.get("y"),
+                button=args.get("button") or "left",
+            )
+        )
+    if action == "walk_to":
+        position = args.get("position")
+        return _text(
+            agent.input.walk_to(
+                instance_path=args.get("instance_path"),
+                position=tuple(position) if position else None,
+                speed=float(args.get("speed", 1.0)),
+            )
+        )
+    raise ValueError(f"Unknown input_sim action: {action!r}")
+
+
+def _place_manage(agent: Any, args: dict[str, Any]) -> ToolOutput:
+    action = args["action"]
+    if action == "list":
+        arguments = {
+            k: v
+            for k, v in (
+                ("source", args.get("source") or "recent"),
+                ("query", args.get("query")),
+                ("group_id", args.get("group_id")),
+                ("universe_id", args.get("universe_id")),
+                ("page_size", args.get("page_size")),
+                ("page_index", args.get("page_index")),
+            )
+            if v is not None
+        }
+        result = agent.call("list_place", arguments)
+        return _json_output(result.json_value() or {"text": result.text})
+    if action == "open":
+        arguments = {
+            k: v
+            for k, v in (
+                ("place_id", args.get("place_id")),
+                ("universe_id", args.get("universe_id")),
+                ("file_path", args.get("file_path")),
+            )
+            if v is not None
+        }
+        result = agent.call("open_place", arguments)
+        return _json_output(result.json_value() or {"text": result.text})
+    if action == "close":
+        if not args.get("confirm"):
+            raise ValueError("action='close' requires confirm=true.")
+        result = agent.call("close_place", {})
+        return _json_output(result.json_value() or {"text": result.text})
+    if action == "save":
+        if not args.get("confirm"):
+            raise ValueError("action='save' requires confirm=true.")
+        status = agent.save(notes=args.get("notes") or None)
+        return _json_output(plain(status))
+    raise ValueError(f"Unknown place_manage action: {action!r}")
+
+
+def _build_core_tools() -> list[Tool]:
+    return [
+        Tool(
+            "studio_status",
+            "List connected Studio windows, selected studio, play mode, and tool coverage. Read-only. "
+            "Works even when zero or multiple Studio windows are open.",
+            _obj({}),
+            _status,
+            read_only=True,
+            idempotent=True,
+            allow_unselected=True,
+        ),
+        Tool(
+            "select_studio",
+            "Select or switch the active Roblox Studio window when multiple windows are open.",
+            _obj({"studio_id": _STR, "name_contains": _STR, "place_id": _STR}),
+            _select_studio,
+            read_only=True,
+            idempotent=True,
+            allow_unselected=True,
+        ),
+        Tool(
+            "tree",
+            "Shallow page of the instance tree under a path such as 'Workspace' or "
+            "'ReplicatedStorage.Shared' (no 'game.' prefix). Set overview=true to fetch all focus services.",
+            _obj({
+                "path": _STR,
+                "depth": _INT,
+                "keywords": _STR,
+                "instance_type": _STR,
+                "head_limit": _INT,
+                "overview": _BOOL,
+                "datamodel": _DATAMODEL,
+            }),
+            _tree,
+            read_only=True,
+            idempotent=True,
+        ),
+        Tool(
+            "inspect",
+            "Inspect one instance's properties, attributes, and children. Pass 'properties' to read named "
+            "properties through Luau when inspect returns none. Path has no 'game.' prefix. Read-only.",
+            _obj({"path": _STR, "properties": _STRS, "datamodel": _DATAMODEL}, ["path"]),
+            _inspect,
+            read_only=True,
+            idempotent=True,
+        ),
+        Tool(
+            "luau",
+            "Run Luau in Studio (execute_luau). Return a value to see it. Refuses code that looks like it "
+            "would stall the main thread unless allow_unyielding is true. Optional undo_name wraps Edit calls "
+            "in a ChangeHistoryService undo waypoint.",
+            _obj({
+                "code": _STR,
+                "datamodel": _DATAMODEL,
+                "allow_unyielding": _BOOL,
+                "timeout": _NUM,
+                "undo_name": _STR,
+            }, ["code"]),
+            _luau,
+            destructive=True,
+        ),
+        Tool(
+            "script_read",
+            "Read a script. Path like 'game.ServerScriptService.Main'. Read-only.",
+            _obj({"path": _STR, "start": _INT, "end": _INT}, ["path"]),
+            _script_read,
+            read_only=True,
+            idempotent=True,
+        ),
+        Tool(
+            "script_search",
+            "Search scripts by name (mode='find', fuzzy) or source (mode='grep', default). "
+            "literal=true escapes Luau pattern characters in grep mode. Read-only.",
+            _obj({
+                "query": _STR,
+                "mode": {"type": "string", "enum": ["grep", "find"]},
+                "literal": _BOOL,
+            }, ["query"]),
+            _script_search,
+            read_only=True,
+            idempotent=True,
+        ),
+        Tool(
+            "script_write",
+            "Create a script or replace its whole source. Stops a running playtest first. "
+            "class_name: Script, LocalScript, ModuleScript, or auto.",
+            _obj({
+                "path": _STR,
+                "source": _STR,
+                "class_name": {"type": "string", "enum": ["Script", "LocalScript", "ModuleScript", "auto"]},
+            }, ["path", "source"]),
+            _script_write,
+            destructive=True,
+        ),
+        Tool(
+            "script_replace",
+            "Replace one exact snippet in a script; refuses ambiguous matches.",
+            _obj({"path": _STR, "old": _STR, "new": _STR, "replace_all": _BOOL}, ["path", "old", "new"]),
+            _script_replace,
+            destructive=True,
+        ),
+        Tool(
+            "apply_instances",
+            "Create or update instances in yielding chunks wrapped in a Studio undo waypoint. "
+            "Supports properties, attributes, and CollectionService tags.",
+            _obj({
+                "instances": {"type": "array", "items": _INSTANCE_SPEC_SCHEMA},
+                "chunk_size": _INT,
+                "datamodel": _DATAMODEL,
+                "undo_name": _STR,
+            }, ["instances"]),
+            _apply,
+            idempotent=True,
+        ),
+        Tool(
+            "destroy",
+            "Destroy one non-service instance wrapped in a Studio undo waypoint. Path has no 'game.' prefix.",
+            _obj({"path": _STR, "datamodel": _DATAMODEL, "undo_name": _STR}, ["path"]),
+            _destroy,
+            destructive=True,
+        ),
+        Tool(
+            "playtest",
+            "Solo playtest: play for N seconds, run Server/Client probes, screenshot, stop. Returns an "
+            "rbx-mcp-server.evidence/1 record (passed, failures, console excerpt, probe values) plus the image.",
+            _obj({
+                "seconds": _NUM,
+                "expect_contains": _STRS,
+                "expect_absent": _STRS,
+                "forbid_errors": _BOOL,
+                "probes": {"type": "array", "items": _PROBE_SPEC_SCHEMA},
+                "screenshot": _BOOL,
+                "stop": _BOOL,
+            }),
+            _playtest,
+            destructive=True,
+        ),
+        Tool(
+            "play",
+            "Start (start=true) or stop (start=false) a solo playtest and leave it in that state.",
+            _obj({"start": _BOOL}),
+            _play,
+            destructive=True,
+        ),
+        Tool(
+            "screenshot",
+            "Capture the viewport as an image. In Edit mode pass position and look_at "
+            "([x,y,z] each) to frame a shot; during play leave both empty.",
+            _obj({"position": _VEC3_ARR, "look_at": _VEC3_ARR}),
+            _screenshot,
+            read_only=True,
+        ),
+        Tool(
+            "console",
+            "Studio Output. since_last (default true) returns only lines since the previous call.",
+            _obj({"since_last": _BOOL}),
+            _console,
+            read_only=True,
+        ),
+        Tool(
+            "roblox_guidance",
+            "Look up current Roblox APIs and patterns before writing Luau: best_practices, "
+            "list_skills, get_skill, docs_search, docs_read, or latest_features. Read-only.",
+            _obj({
+                "action": {
+                    "type": "string",
+                    "enum": [
+                        "best_practices",
+                        "list_skills",
+                        "get_skill",
+                        "docs_search",
+                        "docs_read",
+                        "latest_features",
+                    ],
+                },
+                "query": _STR,
+                "area": _STR,
+                "skill_name": _STR,
+                "url": _STR,
+                "limit": _INT,
+                "context_lines": _INT,
+            }, ["action"]),
+            _roblox_guidance,
+            read_only=True,
+            idempotent=True,
+            open_world=True,
+        ),
+        Tool(
+            "rojo_sync",
+            "Write every changed script of a Rojo project into the open place (Edit mode) using "
+            "'rojo sourcemap'. Unchanged scripts are skipped without per-script RPCs. Refuses while "
+            "'rojo serve' serves the same project unless force=true.",
+            _obj({
+                "project_dir": _STR,
+                "project_file": _STR,
+                "dry_run": _BOOL,
+                "prune": _BOOL,
+                "force": _BOOL,
+            }),
+            _rojo_sync,
+            destructive=True,
+        ),
+        Tool(
+            "studio_call",
+            "Call any raw Studio MCP tool by name (escape hatch). 'arguments' is passed through.",
+            _obj({"tool": _STR, "arguments": {"type": "object"}, "datamodel": _DATAMODEL, "timeout": _NUM}, ["tool"]),
+            _raw,
+            destructive=True,
+            open_world=True,
+        ),
+        Tool(
+            "context_brief",
+            "Compact memory of this session (cached scripts, recent calls). Read-only.",
+            _obj({}),
+            _brief,
+            read_only=True,
+            idempotent=True,
+        ),
+    ]
+
+
+def _build_cloud_tools() -> list[Tool]:
+    return [
+        Tool(
+            "open_cloud",
+            "Open Cloud helper with Studio permissions: invoke, get_permissions, or request_permission_change. "
+            "High-risk scopes/DELETE/publish require allow_high_risk=true.",
+            _obj({
+                "action": {"type": "string", "enum": ["invoke", "get_permissions", "request_permission_change"]},
+                "method": {"type": "string", "enum": ["GET", "POST", "PUT", "PATCH", "DELETE"]},
+                "endpoint": _STR,
+                "body": {},
+                "scopes": _STRS,
+                "allow_high_risk": _BOOL,
+                "permission": _STR,
+                "allowed": _BOOL,
+                "reason": _STR,
+                "experience_id": _INT,
+            }, ["action"]),
+            _open_cloud,
+            destructive=True,
+            open_world=True,
+        ),
+    ]
+
+
+def _build_asset_tools() -> list[Tool]:
+    return [
+        Tool(
+            "asset_search",
+            "Search Creator Store and inventories for assets. Read-only.",
+            _obj({"query": _STR, "scope": _STR, "assetType": _STR, "maxPrice": _NUM, "minPrice": _NUM}),
+            _asset_search,
+            read_only=True,
+            open_world=True,
+        ),
+        Tool(
+            "asset_insert",
+            "Insert an asset by id into the open place.",
+            _obj({"asset_id": _STR, "name": _STR, "asset_type": _STR, "parent": _STR}, ["asset_id"]),
+            _asset_insert,
+            destructive=False,
+        ),
+        Tool(
+            "asset_generate",
+            "Generate a material, mesh, or procedural_model (async with wait_job polling).",
+            _obj({
+                "kind": {"type": "string", "enum": ["material", "mesh", "procedural_model"]},
+                "prompt": _STR,
+                "material_id": _STR,
+                "base_material": _STR,
+                "pattern": _STR,
+                "image_uri": _STR,
+                "wait": _BOOL,
+                "timeout": _NUM,
+            }, ["kind", "prompt"]),
+            _asset_generate,
+            open_world=True,
+        ),
+    ]
+
+
+def _build_input_tools() -> list[Tool]:
+    return [
+        Tool(
+            "input_sim",
+            "Client playtest input simulation: press, type_text, click, or walk_to.",
+            _obj({
+                "action": {"type": "string", "enum": ["press", "type_text", "click", "walk_to"]},
+                "key": _STR,
+                "times": _INT,
+                "gap_ms": _NUM,
+                "text": _STR,
+                "instance_path": _STR,
+                "x": _NUM,
+                "y": _NUM,
+                "button": {"type": "string", "enum": ["left", "right"]},
+                "position": _VEC3_ARR,
+                "speed": _NUM,
+            }, ["action"]),
+            _input_sim,
+            destructive=False,
+        ),
+    ]
+
+
+def _build_place_tools() -> list[Tool]:
+    return [
+        Tool(
+            "place_manage",
+            "Manage open places: list (start page only), open, close (confirm=true), or save (confirm=true, never publishes).",
+            _obj({
+                "action": {"type": "string", "enum": ["list", "open", "close", "save"]},
+                "source": _STR,
+                "query": _STR,
+                "group_id": _INT,
+                "universe_id": _INT,
+                "place_id": _INT,
+                "file_path": _STR,
+                "notes": _STR,
+                "page_size": _INT,
+                "page_index": _INT,
+                "confirm": _BOOL,
+            }, ["action"]),
+            _place_manage,
+            destructive=True,
+            allow_unselected=True,
+        ),
+    ]
+
+
+def _build_plugin_tools() -> list[Tool]:
+    try:
+        from roblox_studio_plugin_host.contract import InvokeContext
+        from roblox_studio_plugin_host.discovery import coerce_params, discover
+        from roblox_studio_plugin_host.gateway import AdapterPort
+        from roblox_studio_plugin_host.state import PluginHome
+    except ImportError:
+        return []
+
+    home = PluginHome.open()
+    found = discover(home)
+    tools: list[Tool] = []
+    kind_map = {"string": "string", "integer": "integer", "number": "number", "boolean": "boolean"}
+    for record in found.records:
+        if not record.ok or record.plugin is None or record.manifest is None:
+            continue
+        config = home.read_config(record.id)
+        for cmd in record.manifest.commands:
+            props: dict[str, Any] = {}
+            for param in cmd.parameters:
+                spec: dict[str, Any] = {"type": kind_map.get(param.kind, "string"), "description": param.summary}
+                if param.choices:
+                    spec["enum"] = list(param.choices)
+                props[param.name] = spec
+            needs_confirm = bool(cmd.mutates_place or any(p.name == "apply" for p in cmd.parameters))
+            if needs_confirm:
+                props["confirm"] = {
+                    "type": "boolean",
+                    "description": "Set true to confirm edits to the open place.",
+                }
+
+            def _make_handler(rec: Any, command: Any, cfg: dict[str, Any]):
+                def _handler(agent: Any, args: dict[str, Any]) -> ToolOutput:
+                    confirm = bool(args.get("confirm", False))
+                    raw_params = {k: v for k, v in args.items() if k != "confirm"}
+                    params = coerce_params(command.parameters, raw_params)
+                    wants_studio = bool(params.get("apply")) if "apply" in {p.name for p in command.parameters} else bool(command.mutates_place)
+                    if wants_studio and not confirm:
+                        raise ValueError(f"Plugin command {rec.id}.{command.name} edits the place; pass confirm=true.")
+                    gateway = None
+                    if wants_studio:
+                        gateway = AdapterPort(
+                            agent,
+                            progress=lambda stage, frac, detail="": _emit_progress(frac, 1.0, f"{stage} {detail}".strip()),
+                        )
+                    ctx = InvokeContext(
+                        config=cfg,
+                        gateway=gateway,
+                        progress=lambda stage, frac, detail="": _emit_progress(frac, 1.0, f"{stage} {detail}".strip()),
+                        confirmed=confirm,
+                        home=home.root,
+                        plugin_id=rec.id,
+                    )
+                    result = rec.plugin.invoke(command.name, params, context=ctx)
+                    return _json_output(result if isinstance(result, dict) else {"result": result})
+
+                return _handler
+
+            tool_name = f"plugin_{record.id}_{cmd.name}"
+            tools.append(
+                Tool(
+                    tool_name,
+                    f"[{record.manifest.name}] {cmd.summary}",
+                    _obj(props),
+                    _make_handler(record, cmd, config),
+                    read_only=not cmd.mutates_place,
+                    destructive=bool(cmd.mutates_place),
+                )
+            )
+    return tools
+
+
+def parse_tool_groups(spec: str | Iterable[str] | None) -> tuple[str, ...]:
+    if not spec:
+        return ("core",)
+    raw = [part.strip().lower() for part in (spec.split(",") if isinstance(spec, str) else spec) if part.strip()]
+    if not raw:
+        return ("core",)
+    if "all" in raw:
+        return TOOL_GROUPS
+    unknown = [name for name in raw if name not in TOOL_GROUPS]
+    if unknown:
+        raise ValueError(f"Unknown tool group(s): {', '.join(unknown)}. Valid: {', '.join(TOOL_GROUPS)}, all.")
+    # Always preserve deterministic order and avoid duplicates.
+    return tuple(name for name in TOOL_GROUPS if name in raw)
+
+
+def build_tools(groups: str | Iterable[str] | None = ("core",)) -> list[Tool]:
+    selected = parse_tool_groups(groups)
+    tools: list[Tool] = []
+    if "core" in selected:
+        tools.extend(_build_core_tools())
+    if "cloud" in selected:
+        tools.extend(_build_cloud_tools())
+    if "assets" in selected:
+        tools.extend(_build_asset_tools())
+    if "input" in selected:
+        tools.extend(_build_input_tools())
+    if "places" in selected:
+        tools.extend(_build_place_tools())
+    if "plugins" in selected:
+        tools.extend(_build_plugin_tools())
+    return tools
+
+
+TOOLS: list[Tool] = build_tools(("core",))
+
+
+# --- resources & prompts --------------------------------------------------
+
+RESOURCES: list[dict[str, str]] = [
+    {
+        "uri": "studio://status",
+        "name": "Studio Status",
+        "description": "Connected Studio windows, selected studio, play mode, and tool coverage.",
+        "mimeType": "application/json",
+    },
+    {
+        "uri": "studio://context/brief",
+        "name": "Session Context Brief",
+        "description": "Compact memory of cached scripts and recent calls in this session.",
+        "mimeType": "text/plain",
+    },
+]
+
+PROMPTS: dict[str, dict[str, Any]] = {
+    "explore-place": {
+        "name": "explore-place",
+        "description": "Inspect connected Studio windows and map the open place structure.",
+        "arguments": [],
+        "text": (
+            "1. Call studio_status (and select_studio if multiple windows are open).\n"
+            "2. Call tree with overview=true to inspect the main services without dumping the whole DataModel.\n"
+            "3. Summarize the project layout, key scripts, and any warnings."
+        ),
+    },
+    "change-and-verify": {
+        "name": "change-and-verify",
+        "description": "Check current Roblox APIs, apply a change, playtest with probes, and review evidence.",
+        "arguments": [{"name": "goal", "description": "What to build or fix.", "required": True}],
+        "text": (
+            "Goal: {goal}\n"
+            "1. Call roblox_guidance (best_practices / list_skills) before using engine APIs from memory.\n"
+            "2. Edit scripts with script_write/script_replace and instances with apply_instances (undo-wrapped).\n"
+            "3. Call playtest with expect_contains / expect_absent / probes to verify runtime behavior.\n"
+            "4. Report the rbx-mcp-server.evidence/1 verdict and any follow-up fixes needed."
+        ),
+    },
+    "rojo-sync-and-test": {
+        "name": "rojo-sync-and-test",
+        "description": "Dry-run and sync a Rojo project into Studio, then playtest.",
+        "arguments": [{"name": "project_dir", "description": "Path to the Rojo project.", "required": False}],
+        "text": (
+            "Project directory: {project_dir}\n"
+            "1. Call rojo_sync with dry_run=true to preview created, updated, unchanged, and stale scripts.\n"
+            "2. Call rojo_sync with dry_run=false to push changes (ensure rojo serve is not also writing).\n"
+            "3. Run playtest and inspect the evidence record and screenshot."
+        ),
+    },
+}
+
+
+# --- server ---------------------------------------------------------------
+
+
+@dataclass
+class _SinkWriter:
+    sink: Any
+    lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def write(self, payload: Any) -> None:
+        with self.lock:
+            self.sink.write(json.dumps(payload, ensure_ascii=False, default=str) + "\n")
+            self.sink.flush()
+
+
+class Server:
+    def __init__(
+        self,
+        connection: Connection | None = None,
+        tools: list[Tool] | None = None,
+        *,
+        progress_sink: Callable[[dict[str, Any]], None] | None = None,
+    ) -> None:
+        self.connection = connection or Connection()
+        self.tools = {tool.name: tool for tool in (TOOLS if tools is None else tools)}
+        self._progress_sink = progress_sink
+
+    def handle(self, message: dict[str, Any]) -> dict[str, Any] | None:
+        method = message.get("method")
+        request_id = message.get("id")
+        is_request = "id" in message
+        if not isinstance(method, str):
+            if is_request:
+                return _error(request_id, -32600, "Invalid request")
+            return None
+        try:
+            if method == "initialize":
+                result = self._initialize(message.get("params") or {})
+            elif method == "ping":
+                result = {}
+            elif method == "tools/list":
+                result = {"tools": [self._describe(tool) for tool in self.tools.values()]}
+            elif method == "tools/call":
+                result = self._call(message.get("params") or {})
+            elif method == "resources/list":
+                result = {"resources": list(RESOURCES)}
+            elif method == "resources/read":
+                res, err = self._read_resource(message.get("params") or {})
+                if err is not None:
+                    return _error(request_id, -32602, err) if is_request else None
+                result = res
+            elif method == "prompts/list":
+                result = {
+                    "prompts": [
+                        {
+                            "name": p["name"],
+                            "description": p["description"],
+                            "arguments": p["arguments"],
+                        }
+                        for p in PROMPTS.values()
+                    ]
+                }
+            elif method == "prompts/get":
+                res, err = self._get_prompt(message.get("params") or {})
+                if err is not None:
+                    return _error(request_id, -32602, err) if is_request else None
+                result = res
+            elif method.startswith("notifications/"):
+                return None
+            else:
+                return _error(request_id, -32601, f"Method not found: {method}") if is_request else None
+        except Exception as exc:  # protocol-level failure, not a tool failure
+            _log(traceback.format_exc())
+            return _error(request_id, -32603, f"{type(exc).__name__}: {exc}") if is_request else None
+        return {"jsonrpc": "2.0", "id": request_id, "result": result} if is_request else None
+
+    def _initialize(self, params: dict[str, Any]) -> dict[str, Any]:
+        asked = params.get("protocolVersion")
+        version = asked if asked in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[0]
+        return {
+            "protocolVersion": version,
+            "capabilities": {
+                "tools": {"listChanged": False},
+                "resources": {"subscribe": False, "listChanged": False},
+                "prompts": {"listChanged": False},
+            },
+            "serverInfo": {"name": SERVER_NAME, "version": __version__},
+            "instructions": (
+                "RbxMCP drives open Roblox Studio windows. Call studio_status first; if multiple windows are open, "
+                "call select_studio. Before using Roblox engine APIs from memory, call roblox_guidance "
+                "(best_practices / list_skills / get_skill). Edit-mode changes persist in the place and use "
+                "Studio undo waypoints, but nothing here saves or publishes unless explicitly confirmed. "
+                "For Rojo projects, run rojo_sync before playtest so Studio matches Git."
+            ),
+        }
+
+    @staticmethod
+    def _describe(tool: Tool) -> dict[str, Any]:
+        return {
+            "name": tool.name,
+            "description": tool.description,
+            "inputSchema": tool.schema,
+            "annotations": {
+                "readOnlyHint": tool.read_only,
+                "destructiveHint": tool.destructive,
+                "idempotentHint": tool.idempotent,
+                "openWorldHint": tool.open_world,
+            },
+        }
+
+    def _read_resource(self, params: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
+        uri = params.get("uri")
+        if uri == "studio://status":
+            agent = self.connection.agent()
+            data = _status_payload(agent)
+            return {
+                "contents": [
+                    {
+                        "uri": uri,
+                        "mimeType": "application/json",
+                        "text": json.dumps(data, indent=2, default=_plain_default),
+                    }
+                ]
+            }, None
+        if uri == "studio://context/brief":
+            agent = self.connection.agent()
+            return {
+                "contents": [
+                    {
+                        "uri": uri,
+                        "mimeType": "text/plain",
+                        "text": agent.context.brief(),
+                    }
+                ]
+            }, None
+        return None, f"Unknown resource URI: {uri!r}"
+
+    def _get_prompt(self, params: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
+        name = params.get("name")
+        prompt = PROMPTS.get(name) if isinstance(name, str) else None
+        if prompt is None:
+            return None, f"Unknown prompt: {name!r}"
+        args = params.get("arguments") or {}
+        if not isinstance(args, dict):
+            return None, "prompt arguments must be an object"
+        rendered = prompt["text"].format(
+            goal=args.get("goal", "(describe goal)"),
+            project_dir=args.get("project_dir", "(default cwd)"),
+        )
+        return {
+            "description": prompt["description"],
+            "messages": [{"role": "user", "content": {"type": "text", "text": rendered}}],
+        }, None
+
+    def _call(self, params: dict[str, Any]) -> dict[str, Any]:
+        name = params.get("name")
+        tool = self.tools.get(name) if isinstance(name, str) else None
+        if tool is None:
+            return _tool_error(f"Unknown tool: {name}")
+        arguments = params.get("arguments") or {}
+        if not isinstance(arguments, dict):
+            return _tool_error("arguments must be an object")
+
+        meta = params.get("_meta")
+        progress_token = meta.get("progressToken") if isinstance(meta, dict) else None
+        cb: ProgressFn | None = None
+        if progress_token is not None and self._progress_sink is not None:
+            sink = self._progress_sink
+
+            def _notify(progress: float, total: float | None, message: str) -> None:
+                payload: dict[str, Any] = {"progressToken": progress_token, "progress": progress}
+                if total is not None:
+                    payload["total"] = total
+                if message:
+                    payload["message"] = message
+                sink({"jsonrpc": "2.0", "method": "notifications/progress", "params": payload})
+
+            cb = _notify
+
+        from rbx_mcp_server.errors import (
+            AmbiguousOutcome,
+            AmbiguousStudioError,
+            NoStudioError,
+            StudioConnectionError,
+            StudioError,
+        )
+
+        token = _current_progress.set(cb)
+        try:
+            for attempt in (1, 2):
+                try:
+                    agent = self.connection.agent()
+                    output = tool.handler(agent, arguments)
+                    if isinstance(output, ToolOutput):
+                        response: dict[str, Any] = {"content": output.content, "isError": False}
+                        if output.structured is not None:
+                            response["structuredContent"] = output.structured
+                        return response
+                    return {"content": output, "isError": False}
+                except NoStudioError:
+                    self.connection.drop()
+                    return _tool_error(ENABLE_HINT)
+                except AmbiguousStudioError as exc:
+                    return _tool_error(
+                        f"{exc} Call select_studio with studio_id, name_contains, or place_id."
+                    )
+                except AmbiguousOutcome as exc:
+                    return _tool_error(
+                        f"AmbiguousOutcome: {exc} Read back the place before repeating this write."
+                    )
+                except StudioConnectionError as exc:
+                    self.connection.drop()
+                    if attempt == 1 and tool.read_only:
+                        _log(f"reconnecting after: {exc}")
+                        continue
+                    return _tool_error(
+                        f"StudioConnectionError: {exc}. The connection was reset; "
+                        "read back before repeating a write."
+                    )
+                except StudioError as exc:
+                    return _tool_error(f"{type(exc).__name__}: {exc}")
+                except Exception as exc:
+                    _log(traceback.format_exc())
+                    return _tool_error(f"{type(exc).__name__}: {exc}")
+        finally:
+            _current_progress.reset(token)
+        return _tool_error("unreachable")
+
+    # stdio loop -----------------------------------------------------------
+
+    def serve(self, stdin: Any = None, stdout: Any = None) -> None:
+        source = stdin or sys.stdin
+        sink = stdout or sys.stdout
+        writer = _SinkWriter(sink)
+        prev_sink = self._progress_sink
+        self._progress_sink = writer.write
+        _log(f"ready (v{__version__}, {len(self.tools)} tools)")
+        try:
+            for line in source:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    message = json.loads(line)
+                except json.JSONDecodeError:
+                    writer.write(_error(None, -32700, "Parse error"))
+                    continue
+                batch = message if isinstance(message, list) else [message]
+                replies = [
+                    reply
+                    for item in batch
+                    if isinstance(item, dict)
+                    for reply in [self.handle(item)]
+                    if reply
+                ]
+                if isinstance(message, list):
+                    if replies:
+                        writer.write(replies)
+                else:
+                    for reply in replies:
+                        writer.write(reply)
+        finally:
+            self._progress_sink = prev_sink
+            self.connection.drop()
+
+
+def _error(request_id: Any, code: int, message: str) -> dict[str, Any]:
+    return {"jsonrpc": "2.0", "id": request_id, "error": {"code": code, "message": message}}
+
+
+def _tool_error(message: str) -> dict[str, Any]:
+    return {"content": [{"type": "text", "text": message}], "isError": True}
+
+
+def main(groups: str | Iterable[str] | None = None) -> int:
+    try:
+        sys.stdin.reconfigure(encoding="utf-8")
+        sys.stdout.reconfigure(encoding="utf-8", newline="\n")
+    except (AttributeError, OSError):
+        pass
+    selected = groups if groups is not None else os.environ.get("RBXMCP_TOOLS", "core")
+    tools = build_tools(selected)
+    Server(tools=tools).serve()
+    return 0

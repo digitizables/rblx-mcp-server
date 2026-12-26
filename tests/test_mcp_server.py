@@ -11,9 +11,9 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from roblox_studio_adapter.errors import NoStudioError, StudioConnectionError
-from roblox_studio_adapter.mcp_server import TOOLS, Connection, Server, Tool
-from roblox_studio_adapter.rojo_sync import managed_roots, rojo_serve_project, script_rows, studio_scripts_luau, sync
+from rbx_mcp_server.errors import AmbiguousOutcome, NoStudioError, StudioConnectionError
+from rbx_mcp_server.mcp_server import TOOLS, Connection, Server, Tool, build_tools
+from rbx_mcp_server.rojo_sync import managed_roots, rojo_serve_project, script_rows, studio_scripts_luau, sync
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -28,15 +28,17 @@ def _request(method: str, params: dict | None = None, request_id: int = 1) -> di
 class ProtocolTests(unittest.TestCase):
     def test_initialize_echoes_a_supported_version(self) -> None:
         server = Server(Connection(factory=lambda: None))
-        reply = server.handle(_request("initialize", {"protocolVersion": "2025-03-26"}))
+        reply = server.handle(_request("initialize", {"protocolVersion": "2025-11-25"}))
         assert reply is not None
-        self.assertEqual(reply["result"]["protocolVersion"], "2025-03-26")
+        self.assertEqual(reply["result"]["protocolVersion"], "2025-11-25")
         self.assertIn("tools", reply["result"]["capabilities"])
+        self.assertIn("resources", reply["result"]["capabilities"])
+        self.assertIn("prompts", reply["result"]["capabilities"])
 
     def test_initialize_falls_back_on_an_unknown_version(self) -> None:
         reply = Server(Connection(factory=lambda: None)).handle(_request("initialize", {"protocolVersion": "1999-01-01"}))
         assert reply is not None
-        self.assertEqual(reply["result"]["protocolVersion"], "2025-06-18")
+        self.assertEqual(reply["result"]["protocolVersion"], "2025-11-25")
 
     def test_notifications_get_no_reply(self) -> None:
         server = Server(Connection(factory=lambda: None))
@@ -56,8 +58,47 @@ class ProtocolTests(unittest.TestCase):
         for tool in tools:
             self.assertEqual(tool["inputSchema"]["type"], "object")
             self.assertTrue(tool["description"])
+            annotations = tool["annotations"]
+            for key in ("readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"):
+                self.assertIn(key, annotations)
         self.assertIn("rojo_sync", names)
         self.assertIn("playtest", names)
+        self.assertIn("select_studio", names)
+        self.assertIn("script_search", names)
+        self.assertIn("roblox_guidance", names)
+
+    def test_resources_and_prompts(self) -> None:
+        fake_agent = SimpleNamespace(
+            studios=lambda: [],
+            session=SimpleNamespace(
+                studio_id=None,
+                registry=SimpleNamespace(names=lambda: [], missing_from_live=lambda: [], unknown_to_overlay=lambda: []),
+            ),
+            context=SimpleNamespace(brief=lambda: "brief text"),
+            playtest=SimpleNamespace(state=lambda: SimpleNamespace(mode="Edit", playing=False, available=("Edit",))),
+        )
+        server = Server(Connection(factory=lambda: fake_agent))
+        res_list = server.handle(_request("resources/list"))
+        assert res_list is not None
+        uris = [item["uri"] for item in res_list["result"]["resources"]]
+        self.assertEqual(uris, ["studio://status", "studio://context/brief"])
+
+        res_read = server.handle(_request("resources/read", {"uri": "studio://context/brief"}))
+        assert res_read is not None
+        self.assertEqual(res_read["result"]["contents"][0]["text"], "brief text")
+
+        bad_res = server.handle(_request("resources/read", {"uri": "studio://missing"}))
+        assert bad_res is not None
+        self.assertEqual(bad_res["error"]["code"], -32602)
+
+        pr_list = server.handle(_request("prompts/list"))
+        assert pr_list is not None
+        pr_names = [item["name"] for item in pr_list["result"]["prompts"]]
+        self.assertIn("change-and-verify", pr_names)
+
+        pr_get = server.handle(_request("prompts/get", {"name": "change-and-verify", "arguments": {"goal": "add coins"}}))
+        assert pr_get is not None
+        self.assertIn("add coins", pr_get["result"]["messages"][0]["content"]["text"])
 
 
 class CallTests(unittest.TestCase):
@@ -119,6 +160,141 @@ class CallTests(unittest.TestCase):
     def test_every_catalog_tool_has_a_handler(self) -> None:
         for tool in TOOLS:
             self.assertTrue(callable(tool.handler), tool.name)
+
+    def test_ambiguous_outcome_is_not_retried(self) -> None:
+        def handler(_agent, _args):
+            raise AmbiguousOutcome("execute_luau")
+
+        tool = Tool("write", "test", {"type": "object"}, handler)
+        server = Server(Connection(factory=lambda: SimpleNamespace(close=lambda: None)), tools=[tool])
+        reply = server.handle(_request("tools/call", {"name": "write"}))
+        assert reply is not None
+        self.assertTrue(reply["result"]["isError"])
+        self.assertIn("AmbiguousOutcome", reply["result"]["content"][0]["text"])
+
+    def test_studio_status_select_guidance_and_structured_output(self) -> None:
+        s1 = SimpleNamespace(id="id-1", name="Alpha", mode="Edit", place_id="1")
+        s2 = SimpleNamespace(id="id-2", name="Beta", mode="Edit", place_id="2")
+        session = SimpleNamespace(
+            studio_id=None,
+            registry=SimpleNamespace(names=lambda: ["a"], missing_from_live=lambda: [], unknown_to_overlay=lambda: []),
+        )
+
+        def select(studio_id=None, place_id=None, name_contains=None):
+            session.studio_id = studio_id or "id-2"
+            return s2 if session.studio_id == "id-2" else s1
+
+        fake_agent = SimpleNamespace(
+            studios=lambda: [s1, s2],
+            select=select,
+            session=session,
+            playtest=SimpleNamespace(state=lambda: SimpleNamespace(mode="Edit", playing=False, available=("Edit",))),
+            scripts=SimpleNamespace(find=lambda q: f"found:{q}", grep=lambda q, literal=True: f"grep:{q}:{literal}"),
+            docs=SimpleNamespace(
+                best_practices=lambda query=None, area=None: f"bp:{query}:{area}",
+                search=lambda q, limit=8: {"results": [q]},
+                read=lambda url, query=None, context_lines=None: f"doc:{url}",
+                latest_features=lambda: {"features": []},
+            ),
+            skills=SimpleNamespace(list=lambda: "rbx-debug", load=lambda name: f"body:{name}"),
+        )
+        server = Server(Connection(factory=lambda: fake_agent))
+        status_reply = server.handle(_request("tools/call", {"name": "studio_status"}))
+        assert status_reply is not None
+        self.assertFalse(status_reply["result"]["isError"])
+        self.assertEqual(len(status_reply["result"]["structuredContent"]["studios"]), 2)
+        self.assertIn("select_studio", status_reply["result"]["structuredContent"]["hint"])
+
+        sel_reply = server.handle(_request("tools/call", {"name": "select_studio", "arguments": {"studio_id": "id-2"}}))
+        assert sel_reply is not None
+        self.assertEqual(sel_reply["result"]["structuredContent"]["selected"]["id"], "id-2")
+
+        search_reply = server.handle(_request("tools/call", {"name": "script_search", "arguments": {"query": "Coin", "mode": "find"}}))
+        assert search_reply is not None
+        self.assertEqual(search_reply["result"]["content"][0]["text"], "found:Coin")
+
+        bp_reply = server.handle(_request("tools/call", {"name": "roblox_guidance", "arguments": {"action": "best_practices", "query": "Input"}}))
+        assert bp_reply is not None
+        self.assertEqual(bp_reply["result"]["content"][0]["text"], "bp:Input:None")
+
+    def test_optional_tool_groups_and_progress_notifications(self) -> None:
+        all_names = [t.name for t in build_tools("cloud,assets,input,places")]
+        for name in ("open_cloud", "asset_search", "asset_insert", "asset_generate", "input_sim", "place_manage"):
+            self.assertIn(name, all_names)
+
+        events: list[dict] = []
+        fake_agent = SimpleNamespace(
+            playtest=SimpleNamespace(
+                run=lambda **_kw: SimpleNamespace(
+                    mode_before="Edit",
+                    mode_after="Edit",
+                    started=True,
+                    stopped=True,
+                    seconds=0,
+                    console=SimpleNamespace(text="", reset=False, errors=[], warnings=[]),
+                    screenshots=[],
+                    video=None,
+                    passed=True,
+                    failures=[],
+                    checks=[],
+                    probes=[],
+                    notes=[],
+                )
+            ),
+            session=SimpleNamespace(studio_id="s-1"),
+        )
+        server = Server(Connection(factory=lambda: fake_agent), progress_sink=events.append)
+        reply = server.handle(_request("tools/call", {
+            "name": "playtest",
+            "arguments": {"seconds": 0, "screenshot": False},
+            "_meta": {"progressToken": "tok-1"},
+        }))
+        assert reply is not None
+        self.assertFalse(reply["result"]["isError"])
+        self.assertEqual(reply["result"]["structuredContent"]["schema"], "rbx-mcp-server.evidence/1")
+        self.assertGreaterEqual(len(events), 2)
+        self.assertEqual(events[0]["method"], "notifications/progress")
+        self.assertEqual(events[0]["params"]["progressToken"], "tok-1")
+
+    def test_plugin_group_exposes_folder_plugin_commands(self) -> None:
+        host_src = str(ROOT / "plugins" / "host" / "src")
+        if host_src not in sys.path:
+            sys.path.insert(0, host_src)
+        with tempfile.TemporaryDirectory() as tmp:
+            plugin_dir = Path(tmp) / "demo"
+            src = plugin_dir / "src"
+            src.mkdir(parents=True)
+            (plugin_dir / "plugin.json").write_text(
+                json.dumps({"schema": 1, "id": "demo", "module": "demo_mcp_plugin", "attribute": "PLUGIN", "src": "src"}),
+                encoding="utf-8",
+            )
+            (src / "demo_mcp_plugin.py").write_text(
+                "from roblox_studio_plugin_host.contract import CommandSpec, PluginManifest\n"
+                "class Demo:\n"
+                "    def manifest(self):\n"
+                "        return PluginManifest(id='demo', name='Demo', version='0.1', summary='Demo', "
+                "capabilities=('demo.ping',), commands=(CommandSpec('ping', 'Ping demo', mutates_place=False),))\n"
+                "    def invoke(self, command, params, *, context):\n"
+                "        return {'pong': command}\n"
+                "PLUGIN = Demo()\n",
+                encoding="utf-8",
+            )
+            prev = os.environ.get("ROBLOX_STUDIO_PLUGIN_ROOT")
+            os.environ["ROBLOX_STUDIO_PLUGIN_ROOT"] = str(plugin_dir)
+            try:
+                tools = build_tools("plugins")
+                names = [t.name for t in tools]
+                self.assertIn("plugin_demo_ping", names)
+                server = Server(Connection(factory=lambda: SimpleNamespace(close=lambda: None)), tools=tools)
+                reply = server.handle(_request("tools/call", {"name": "plugin_demo_ping", "arguments": {}}))
+                assert reply is not None
+                self.assertFalse(reply["result"]["isError"])
+                self.assertEqual(reply["result"]["structuredContent"]["pong"], "ping")
+            finally:
+                if prev is None:
+                    os.environ.pop("ROBLOX_STUDIO_PLUGIN_ROOT", None)
+                else:
+                    os.environ["ROBLOX_STUDIO_PLUGIN_ROOT"] = prev
 
 
 SOURCEMAP = {
@@ -291,6 +467,38 @@ class RojoSyncTests(unittest.TestCase):
             self.assertEqual(report.written, ["game.ReplicatedStorage.Shared.Inputs"])
             self.assertEqual(report.created, ["game.ReplicatedStorage.Shared.Inputs.Keys"])
 
+    def test_sync_skips_unchanged_scripts_without_calling_write(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            project = self._project(folder)
+            writes: list[str] = []
+
+            def write(path, source, class_name=None):
+                writes.append(path)
+                return SimpleNamespace(created=False, unchanged=False)
+
+            agent = SimpleNamespace(
+                luau=SimpleNamespace(run_json=lambda *a, **k: {
+                    "ReplicatedStorage.Shared.Rules": {"c": "ModuleScript", "s": "return 1\n"},
+                    "ReplicatedStorage.Shared.Inputs": {"c": "ModuleScript", "s": "return 'old'\n"},
+                    "ReplicatedStorage.Shared.Inputs.Keys": {"c": "ModuleScript", "s": "return 2\n"},
+                    "ServerScriptService.Server.Main": {"c": "Script", "s": "print('hi')\r\n"},
+                }),
+                scripts=SimpleNamespace(write=write),
+                datamodel=SimpleNamespace(destroy=lambda *_a, **_k: None),
+                context=SimpleNamespace(forget_script=lambda _path: None),
+            )
+            progress_calls: list[tuple[int, int, str]] = []
+            report = sync(
+                agent,
+                project,
+                sourcemap=SOURCEMAP,
+                serve_probe=None,
+                progress=lambda i, n, p: progress_calls.append((i, n, p)),
+            )
+            self.assertEqual(writes, ["game.ReplicatedStorage.Shared.Inputs"])
+            self.assertEqual(len(report.unchanged), 3)
+            self.assertEqual(len(progress_calls), 4)
+
     def test_scripts_outside_a_root_are_queried_by_path(self) -> None:
         code = studio_scripts_luau([], ["game.StarterPlayer.StarterCharacterScripts.Health"])
         self.assertIn('"StarterPlayer.StarterCharacterScripts.Health"', code)
@@ -321,7 +529,7 @@ class RojoSyncTests(unittest.TestCase):
             self.assertEqual(other.warnings, [], "a different project's serve is not this one's writer")
 
     def test_msgpack_reply_from_rojo_7_7(self) -> None:
-        from roblox_studio_adapter.rojo_sync import _msgpack_map
+        from rbx_mcp_server.rojo_sync import _msgpack_map
 
         # The head of a real /api/rojo reply from rojo 7.7.1, re-counted as a 4-entry map.
         body = (b"\x84\xa9sessionId\xd9$28ca1d03-b6ec-4029-acc4-ad6918500c64\xadserverVersion\xa57.7.1"
@@ -349,12 +557,12 @@ class StdioTests(unittest.TestCase):
             _request("ping", None, 3),
         ]) + "\n"
         completed = subprocess.run(
-            [sys.executable, "-m", "roblox_studio_adapter", "mcp"],
+            [sys.executable, "-m", "rbx_mcp_server", "mcp"],
             input=frames, capture_output=True, text=True, encoding="utf-8", env=env, timeout=60,
         )
         lines = [json.loads(line) for line in completed.stdout.splitlines() if line.strip()]
         self.assertEqual([line["id"] for line in lines], [1, 2, 3], completed.stderr)
-        self.assertEqual(lines[0]["result"]["serverInfo"]["name"], "roblox-studio-adapter")
+        self.assertEqual(lines[0]["result"]["serverInfo"]["name"], "rbx-mcp-server")
         self.assertGreaterEqual(len(lines[1]["result"]["tools"]), 10)
         self.assertEqual(lines[2]["result"], {})
 

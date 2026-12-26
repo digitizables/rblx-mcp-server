@@ -1,6 +1,6 @@
 # Tool catalog
 
-The overlay in `src/roblox_studio_adapter/catalog.py` is the source of truth for retry policy and datamodels. `python -m roblox_studio_adapter catalog` prints it without connecting. Live `tools/list` can add tools. Those stay callable through `agent.call`.
+The overlay in `src/rbx_mcp_server/catalog.py` is the source of truth for retry policy and datamodels. `python -m rbx_mcp_server catalog` prints it without connecting. Live `tools/list` can add tools. Those stay callable through `agent.call`.
 
 `studio_id` is injected for every tool except `list_roblox_studios`. Datamodel is injected only when the overlay lists one and the play state makes the choice unambiguous.
 
@@ -12,7 +12,12 @@ The overlay in `src/roblox_studio_adapter/catalog.py` is the source of truth for
 | `get_studio_state` | `agent.playtest.state()` | read |
 | `save_place` | `agent.save()` | mutation. Busy retried once inside `save`. Never publishes |
 | `submit_feedback` | `agent.feedback()` | mutation. Never called automatically |
+| `list_place` | `place_manage` (optional) | read. Start page only (call `close_place` first) |
+| `open_place` | `place_manage` (optional) | mutation. Timeout 180s. Invalidates state cache |
+| `close_place` | `place_manage` (optional) | mutation. Clears `studio_id` and state cache |
 | `list_plugin_actions` | `agent.call` | read |
+| `list_plugin_guis` | `agent.call` | read. Visible plugin GUIs and `plugin_gui_id` values |
+| `capture_plugin_gui` | `agent.call` | read. Screenshot of one visible plugin GUI |
 | `open_plugin` | `agent.call` | mutation. Pass all four ids from the list |
 
 ## Scripts
@@ -66,18 +71,21 @@ The overlay in `src/roblox_studio_adapter/catalog.py` is the source of truth for
 | `segment_mesh` | `agent.call` | mutation. At most 5 parts. Keeps the source |
 | `auto_setup_avatar` | `agent.call` with timeout 420 | mutation. Often 3–5 minutes |
 | `wait_job_finished` | `assets.wait_job` | job poll. About 45s per call, so the helper loops |
-| `generate_animation` | none | documented only, until `tools/list` shows it |
-| `generate_avatar` | none | documented only, until `tools/list` shows it |
+| `generate_animation` | `agent.call` | mutation. Timeout 300s |
+| `generate_avatar` | `agent.call` | mutation. Timeout 420s |
 
 ## Docs, skills, cloud
 
 | Tool | Wrapper | Policy |
 | --- | --- | --- |
 | `http_get` | `docs.read`, `docs.engine_class` | read. Allowlisted `.md` and `llms.txt` only |
-| `list_skills` | `skills.list` | read |
-| `skill` | `skills.load`, `skills.ensure` | read |
+| `get_best_practices` | `docs.best_practices` | read. Current Roblox API guidance and replacements |
+| `list_roblox_skills` | `skills.list` | read. Alias for legacy `list_skills` |
+| `get_roblox_skill` | `skills.load`, `skills.ensure` | read. Alias for legacy `skill` |
 | `create_skill` | `agent.call` | mutation. Name cannot start with `rbx-` |
 | `edit_skill` | `agent.call` | mutation. Built-in `rbx-` skills are not editable |
+| `get_permissions` | `cloud.get_permissions` | read. Assistant permissions for an experience |
+| `request_permission_change` | `cloud.request_permission_change` | mutation. Prompts user in Studio to allow/deny an Open Cloud scope |
 | `open_cloud_invoke` | `cloud.invoke` | mutation. Path only. High-risk calls need `allow_high_risk=True` |
 
 `docs.search` and `docs.latest_features` do not use `http_get`. The search API and `latest-features.json` are fetched with `urllib` because Studio would reject those URLs.
@@ -85,7 +93,7 @@ The overlay in `src/roblox_studio_adapter/catalog.py` is the source of truth for
 ## Adding a tool
 
 ```python
-from roblox_studio_adapter.catalog import ToolSpec
+from rbx_mcp_server.catalog import ToolSpec
 
 agent.session.registry.add_overlay(ToolSpec(
     name="example_tool",

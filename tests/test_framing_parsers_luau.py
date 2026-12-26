@@ -3,9 +3,9 @@ from __future__ import annotations
 import json
 import unittest
 
-from roblox_studio_adapter.framing import FrameDecoder, encode_message
-from roblox_studio_adapter.luau_gen import apply_chunk, luau_literal, luau_string, yield_risk
-from roblox_studio_adapter.parsers import (
+from rbx_mcp_server.framing import FrameDecoder, encode_message
+from rbx_mcp_server.luau_gen import apply_chunk, luau_literal, luau_string, yield_risk
+from rbx_mcp_server.parsers import (
     console_delta,
     parse_inspect,
     parse_script_read,
@@ -13,10 +13,10 @@ from roblox_studio_adapter.parsers import (
     parse_studios,
     parse_tree,
 )
-from roblox_studio_adapter.paths import recommend_script_class, script_tool_path, tree_path
-from roblox_studio_adapter.services.cloud import assess_cloud_call
-from roblox_studio_adapter.services.scripts import escape_luau_pattern
-from roblox_studio_adapter.errors import EditError, HighRiskRefused, UnyieldingLuau
+from rbx_mcp_server.paths import recommend_script_class, script_tool_path, tree_path
+from rbx_mcp_server.services.cloud import assess_cloud_call
+from rbx_mcp_server.services.scripts import escape_luau_pattern
+from rbx_mcp_server.errors import EditError, HighRiskRefused, UnyieldingLuau
 
 
 class FramingTests(unittest.TestCase):
@@ -38,6 +38,16 @@ class FramingTests(unittest.TestCase):
         self.assertTrue(raw.endswith(b"\n"))
         self.assertEqual(raw.count(b"\n"), 1)
         self.assertIn("line\\nbreak", raw.decode())
+
+    def test_split_utf8_after_complete_frame(self) -> None:
+        decoder = FrameDecoder()
+        emoji = "🔥".encode("utf-8")
+        first = decoder.feed(b'{"jsonrpc":"2.0","id":1,"result":{"text":"ok"}}\n{"jsonrpc":"2.0","id":2,"msg":"' + emoji[:2])
+        self.assertEqual(len(first), 1)
+        self.assertEqual(first[0]["id"], 1)
+        second = decoder.feed(emoji[2:] + b'"}\n')
+        self.assertEqual(len(second), 1)
+        self.assertEqual(second[0]["msg"], "🔥")
 
 
 class ParserTests(unittest.TestCase):
@@ -163,12 +173,61 @@ class LuauTests(unittest.TestCase):
         self.assertIsNotNone(yield_risk("for i = 1, 100 do Instance.new('Part') end"))
         self.assertIsNone(yield_risk("for i = 1, 10 do Instance.new('Part') end\ntask.wait()"))
         with self.assertRaises(UnyieldingLuau):
-            from roblox_studio_adapter.services.luau import LuauService
+            from rbx_mcp_server.services.luau import LuauService
 
             class Dummy:
                 pass
 
             LuauService.run(Dummy(), "while true do end")  # type: ignore[arg-type]
+
+    def test_shorthand_and_rich_luau_literals(self) -> None:
+        self.assertEqual(luau_literal({"x": 4, "y": 1, "z": 4}), "Vector3.new(4, 1, 4)")
+        self.assertEqual(luau_literal({"x": 2, "y": 3}), "Vector2.new(2, 3)")
+        self.assertEqual(luau_literal({"r": 0.5, "g": 0, "b": 1}), "Color3.new(0.5, 0, 1)")
+        self.assertEqual(luau_literal({"r": 255, "g": 128, "b": 0}), "Color3.fromRGB(255, 128, 0)")
+        self.assertEqual(luau_literal({"type": "Color3", "r": 1, "g": 0, "b": 0, "scale": "rgb"}), "Color3.fromRGB(1, 0, 0)")
+        self.assertEqual(luau_literal({"type": "Color3", "r": 1, "g": 0, "b": 0, "scale": "unit"}), "Color3.new(1, 0, 0)")
+        self.assertEqual(luau_literal({"enum": "Material", "name": "Neon"}), "Enum.Material.Neon")
+        self.assertEqual(
+            luau_literal({"position": {"x": 0, "y": 5, "z": 0}, "look_at": {"x": 0, "y": 0, "z": 10}}),
+            "CFrame.lookAt(Vector3.new(0, 5, 0), Vector3.new(0, 0, 10))",
+        )
+        self.assertEqual(
+            luau_literal({"position": {"x": 1, "y": 2, "z": 3}, "angles_deg": [0, 90, 0]}),
+            "(CFrame.new(1, 2, 3) * CFrame.Angles(math.rad(0), math.rad(90), math.rad(0)))",
+        )
+        self.assertEqual(luau_literal({"type": "UDim", "scale": 0.5, "offset": 10}), "UDim.new(0.5, 10)")
+        self.assertEqual(luau_literal({"type": "NumberRange", "min": 1, "max": 5}), "NumberRange.new(1, 5)")
+        self.assertIn("NumberSequenceKeypoint.new(0, 1, 0.2)", luau_literal({
+            "type": "NumberSequence",
+            "keypoints": [{"time": 0, "value": 1, "envelope": 0.2}, {"time": 1, "value": 0}],
+        }))
+        self.assertIn("ColorSequenceKeypoint.new(0, Color3.new(1, 0, 0))", luau_literal({
+            "type": "ColorSequence",
+            "keypoints": [{"time": 0, "color": {"r": 1, "g": 0, "b": 0}}, {"time": 1, "color": {"r": 0, "g": 0, "b": 1}}],
+        }))
+
+    def test_apply_chunk_tags_undo_and_destroy_service_guard(self) -> None:
+        from rbx_mcp_server.luau_gen import destroy_instance
+        from rbx_mcp_server.services.datamodel import DataModelService
+
+        code = apply_chunk(
+            [{"parent": "Workspace", "name": "Tagged", "class_name": "Part", "tags": ["Loot", "Spawn"]}],
+            undo_name="Add Tagged",
+        )
+        self.assertIn("inst:AddTag(tag)", code)
+        self.assertIn("TryBeginRecording", code)
+        self.assertIn("FinishRecording", code)
+        self.assertIn('"Loot"', code)
+
+        del_code = destroy_instance("Workspace.Temp", undo_name="Delete Temp")
+        self.assertIn("game:GetService(segment)", del_code)
+        self.assertIn("TryBeginRecording", del_code)
+
+        dm = DataModelService(None)  # type: ignore[arg-type]
+        for service_name in ("Workspace", "ReplicatedStorage", "StarterGui", "ServerStorage"):
+            with self.assertRaises(EditError):
+                dm.destroy(service_name)
 
 
 class PathAndCloudTests(unittest.TestCase):

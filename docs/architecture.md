@@ -14,9 +14,9 @@ RobloxStudio
 
 ## Transport
 
-`default_command()` runs `cmd.exe /c %LOCALAPPDATA%\Roblox\mcp.bat`. The process is created with `CREATE_NO_WINDOW`. On close the client terminates it and then `taskkill /F /T` so the child `StudioMCP.exe` does not stay behind.
+`default_command()` runs `cmd.exe /c %LOCALAPPDATA%\Roblox\mcp.bat` on Windows (with `CREATE_NO_WINDOW`) and `/Applications/RobloxStudio.app/Contents/MacOS/StudioMCP` on macOS, or honors `RBXMCP_STUDIO_MCP_CMD`. On close the client terminates it and (on Windows) runs `taskkill /F /T` so child `StudioMCP.exe` processes do not stay behind.
 
-Frames are one JSON object per line. The decoder also accepts `Content-Length` headers in case a later build adds them. Protocol versions tried, in order: `2025-06-18`, `2025-03-26`, `2024-11-05`. After `initialize`, the client sends `notifications/initialized`. `tools/list` is followed while `nextCursor` is set. A server-initiated request gets JSON-RPC `-32601`. Transport code `-32000` means the pipe dropped and becomes `StudioConnectionError`.
+Frames are one JSON object per line. The decoder also accepts `Content-Length` headers in case a later build adds them. Protocol versions tried, in order: `2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05`. After `initialize`, the client sends `notifications/initialized`. `tools/list` is followed while `nextCursor` is set. A server-initiated request gets JSON-RPC `-32601`. Transport code `-32000` means the pipe dropped and becomes `StudioConnectionError`.
 
 Grok's connected server prefixes tools as `Roblox_Studio__…`. This process talks to `StudioMCP.exe` directly, so names are unprefixed (`script_read`). If a caller passes the prefixed form, the session strips one leading `Roblox_Studio__`.
 
@@ -37,7 +37,7 @@ Mode choice:
 
 ## Registry
 
-`static_tools()` is the overlay: summary, datamodels, timeout, and whether a retry is safe. `Registry.refresh` merges a live `tools/list` on top. A live tool with no overlay stays callable and is treated as a mutation so a surprise tool is not retried. An overlay tool with `documented_only=True` raises `ToolUnavailable` until the server advertises it.
+`static_tools()` is the overlay: summary, datamodels, timeout, and whether a retry is safe. `Registry.refresh` merges a live `tools/list` on top. A live tool with no overlay stays callable and defaults to `retry="mutation", mutates=True` unless its live `annotations.readOnlyHint` is `true`, so surprise mutating tools are never silently retried. `TOOL_ALIASES` transparently bridges renamed Studio tools (such as `list_skills` ↔ `list_roblox_skills` and `skill` ↔ `get_roblox_skill`). An overlay tool with `documented_only=True` raises `ToolUnavailable` until the server advertises it.
 
 Add a future tool with `Registry.add_overlay` or just `agent.call`.
 
@@ -53,8 +53,8 @@ Services are thin. They pick the path dialect, the datamodel, and the chunking, 
 
 - Script bodies are cached up to about 80,000 characters, oldest dropped first.
 - Console output is a full log every time. `console_since_snapshot` diffs against the watermark and then advances it.
-- Image payloads are decoded into `.studio-adapter/artifacts` and removed from the result before it returns to the agent.
-- The journal line redacts `studio_id`, source, and skill bodies. It records the tool name and a short summary.
+- Image payloads are decoded into `.rbx-mcp-server/artifacts` and removed from the result before it returns to the agent.
+- The journal line redacts `studio_id`, source, and skill bodies. It records the tool name and a short summary. When `Context.journal_path` is set, entries are also appended as JSONL.
 
 `brief()` is what an agent should re-inject. It is not a transcript.
 

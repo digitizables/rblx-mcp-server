@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+        python-version: ["3.11", "3.12", "3.13"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Run unit tests
+        shell: bash
+        run: |
+          PYTHONPATH="src:plugins/host/src" python -m unittest discover -s tests -v
+      - name: Smoke-test CLI
+        shell: bash
+        run: |
+          PYTHONPATH="src" python -m rbx_mcp_server --version
+          PYTHONPATH="src" python -m rbx_mcp_server catalog > /dev/null
+          PYTHONPATH="src" python -m rbx_mcp_server steps > /dev/null

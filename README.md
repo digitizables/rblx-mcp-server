@@ -1,261 +1,179 @@
-# roblox-studio-adapter
+# RbxMCP (`rbx-mcp-server`)
 
-A Python layer over the [Roblox Studio MCP server](https://create.roblox.com/docs/studio/mcp), the one that ships inside Studio. It lets an external agent plan, edit, playtest, and iterate against the Studio window that is already open, with fewer raw MCP calls and with handling for the ways that server actually fails.
+An enhanced MCP server and Python toolkit over the [Roblox Studio MCP server](https://create.roblox.com/docs/studio/mcp) that ships inside Studio. It gives AI agents a smaller, safer, higher-leverage interface to the open Studio window than raw MCP tools alone.
 
-You can use it two ways:
+Use it two ways:
 
-- **As a library.** `RobloxStudio.connect()` from Python.
-- **As an MCP server.** `python -m roblox_studio_adapter mcp` gives any MCP host (Claude Code, Cursor, another agent) higher-level tools than Studio's raw ones: playtests that return evidence, chunked instance creation, script writes that stop play first, screenshots as images, and Rojo sync.
+- **As an MCP server.** `rbx-mcp-server mcp` (or `rbxmcp mcp` / `python -m rbx_mcp_server mcp`) connects Claude Code, Cursor, Antigravity, or any MCP host over stdio.
+- **As a Python library.** `RobloxStudio.connect()` from `rbx_mcp_server`.
 
-It launches Studio's own `mcp.bat` over stdio. Other MCP clients can stay connected at the same time. It is not an autonomous agent, not [Roblox's assistant plugin](https://github.com/Roblox/roblox-studio-agent-plugin), and not a third-party Studio plugin. It is not affiliated with Roblox Corporation.
+It launches Studio's own MCP binary (`mcp.bat` on Windows, `StudioMCP` on macOS) over stdio with zero runtime dependencies (Python standard library only). Other MCP clients can stay connected at the same time. It is not affiliated with Roblox Corporation.
 
-```python
-from roblox_studio_adapter import RobloxStudio
+## Why RbxMCP over raw Studio MCP?
 
-with RobloxStudio.connect() as agent:
-    page = agent.datamodel.tree("Workspace", max_depth=2)
-    print(page.note, len(page.nodes))
-```
+- **Curated tool surface:** 19 core tools by default instead of dumping ~50 low-level schemas into your context window, with opt-in tool groups (`cloud`, `assets`, `input`, `places`, `plugins`).
+- **Studio undo waypoints:** `apply_instances`, `destroy`, and optional `luau` edits wrap changes in `ChangeHistoryService` recordings so each AI batch is one clean `Ctrl+Z` step.
+- **Multi-window safe:** `studio_status` works even with 0 or 2+ Studio windows open, and `select_studio` switches between them cleanly.
+- **Playtest evidence + probes:** `playtest` plays for N seconds, runs Server/Client Luau probes before stop deletes the runtime copies, captures screenshots as images, anchors scrolled Output logs, and returns an `rbx-mcp-server.evidence/1` JSON record.
+- **Fast incremental Rojo sync:** `rojo_sync` diffs script sources in bulk, skips unchanged scripts without per-script RPCs, refuses to fight an active `rojo serve`, and supports `dry_run` and `prune`.
+- **Up-to-date Roblox API guidance:** `roblox_guidance` unifies `get_best_practices`, `list_roblox_skills`/`get_roblox_skill` (with legacy aliases for older Studio builds), docs search/read, and `latest-features.json`.
+- **Modern MCP protocol:** Supports `2025-11-25` (plus `2025-06-18`, `2025-03-26`, `2024-11-05`), full tool `annotations`, `structuredContent`, `notifications/progress`, MCP Resources, and Prompts.
+- **Cross-platform:** Auto-detects Studio MCP on Windows and macOS, with `RBXMCP_STUDIO_MCP_CMD` override for custom setups.
 
 ## Requirements
 
-- Windows. The launcher is `%LOCALAPPDATA%\Roblox\mcp.bat`.
+- Windows or macOS with Roblox Studio open and MCP enabled:
+  Assistant → **…** → **Manage MCP Servers** → **Enable Studio as MCP server**.
 - Python 3.11 or newer. Standard library only.
-- Roblox Studio open on the place you mean to work in.
-- In Studio: Assistant → **…** → **Manage MCP Servers** → **Enable Studio as MCP server**.
 - Optional: [Rojo](https://rojo.space) on `PATH`, for `rojo_sync`.
 
 ## Setup
 
 ```powershell
-git clone https://github.com/digitizables/roblox-studio-adapter.git
-cd roblox-studio-adapter
+git clone https://github.com/digitizables/rbx-mcp-server.git
+cd rbx-mcp-server
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -e .
-roblox-studio-adapter doctor
+rbx-mcp-server doctor
 ```
 
 Without installing, from the repository root:
 
 ```powershell
 $env:PYTHONPATH = "src"
-python -m roblox_studio_adapter doctor
+python -m rbx_mcp_server doctor
 ```
 
-Commands:
+CLI commands:
 
 | Command | What it does |
 | --- | --- |
-| `doctor` | Connects and prints the protocol, the tool count, catalog tools this Studio lacks, and advertised tools with no overlay yet. Read-only. |
+| `doctor [--json] [--strict]` | Connects and prints protocol, tool count, missing catalog tools, and unlisted live tools. Read-only. `--strict` exits `1` on drift. |
 | `tree --path Workspace --depth 2` | Prints one shallow page of the tree. Read-only. |
 | `catalog` | Prints the static tool catalog. Does not connect. |
 | `steps` | Prints the recommended agent loop. Does not connect. |
-| `mcp` | Serves the adapter's tools as an MCP server on stdio. |
+| `mcp [--tools GROUPS] [--studio-name NAME]` | Serves RbxMCP's tools, resources, and prompts over stdio. |
 
 ## Use it as an MCP server
 
-Register the command with your MCP host. For Claude Code:
+For Claude Code:
 
 ```powershell
-claude mcp add roblox-studio -- python -m roblox_studio_adapter mcp
+claude mcp add rbx-mcp -- rbx-mcp-server mcp
 ```
 
-Any host that takes a JSON config:
+Any host using JSON config:
 
 ```json
 {
   "mcpServers": {
-    "roblox-studio": {
+    "rbx-mcp": {
       "command": "python",
-      "args": ["-m", "roblox_studio_adapter", "mcp"]
+      "args": ["-m", "rbx_mcp_server", "mcp"]
     }
   }
 }
 ```
 
-The Studio connection opens on the first tool call and reopens after a dropped pipe. Call `studio_status` first. If no Studio is offering MCP, it says how to enable it.
+Enable optional tool groups with `--tools` (or `RBXMCP_TOOLS`):
+
+```json
+{
+  "mcpServers": {
+    "rbx-mcp": {
+      "command": "python",
+      "args": ["-m", "rbx_mcp_server", "mcp", "--tools", "core,cloud,assets,input,places,plugins"]
+    }
+  }
+}
+```
+
+### Core tools (19)
 
 | Tool | Purpose |
 | --- | --- |
-| `studio_status` | Connected window, play mode, tool coverage |
-| `tree`, `inspect` | Read the instance tree and one instance |
-| `script_read`, `script_write`, `script_replace` | Read and edit scripts. Writes stop a playtest first. |
-| `apply_instances`, `destroy` | Create, update, or remove instances |
-| `luau` | Run Luau. Code that looks like it would stall Studio is refused unless `allow_unyielding` is true. |
-| `playtest` | Play for N seconds, run probes, screenshot, stop. Returns an evidence record and the image. |
-| `play`, `console`, `screenshot` | Manual play control, Output since the last call, viewport capture |
-| `rojo_sync` | Write a Rojo project's changed scripts into the open place |
-| `studio_call` | Call any raw Studio MCP tool by name |
-| `context_brief` | The adapter's compact memory of this session |
+| `studio_status`, `select_studio` | List open Studio windows, play mode, tool coverage, and switch active window |
+| `tree`, `inspect` | Read the instance tree (or `overview=true` for all focus services) and inspect properties |
+| `script_read`, `script_search` | Read scripts; fuzzy name find or source grep (with Luau pattern escaping) |
+| `script_write`, `script_replace` | Write or patch scripts; stops a running playtest first |
+| `apply_instances`, `destroy` | Undo-wrapped, yielding instance creation/updates (properties, attributes, tags) and safe delete |
+| `luau` | Run Luau with main-thread yield-risk protection and optional `undo_name` |
+| `playtest`, `play`, `console`, `screenshot` | Playtest with probes & evidence JSON, manual play toggle, anchored Output delta, viewport capture |
+| `roblox_guidance` | `best_practices`, `list_skills`, `get_skill`, `docs_search`, `docs_read`, `latest_features` |
+| `rojo_sync` | Incremental Rojo script sync (`project_file`, `dry_run`, `prune`, `force`) |
+| `studio_call` | Raw escape hatch for any advertised Studio MCP tool |
+| `context_brief` | Compact memory of cached scripts and recent calls |
 
-Screenshots from the server are saved under `%LOCALAPPDATA%\roblox-studio-adapter\artifacts`, or `ROBLOX_STUDIO_ARTIFACTS` when set. `rojo_sync` uses `project_dir`, then `ROJO_PROJECT_DIR`, then the server's working directory.
+### Optional tool groups
 
-## Use it as a library
+- **`cloud`**: `open_cloud` (`invoke`, `get_permissions`, `request_permission_change`, with high-risk scope/DELETE/publish guard)
+- **`assets`**: `asset_search`, `asset_insert`, `asset_generate` (async with `wait_job` polling)
+- **`input`**: `input_sim` (`press`, `type_text`, `click`, `walk_to` during Client playtest)
+- **`places`**: `place_manage` (`list`, `open`, `close`, `save` — `close` and `save` require `confirm=true`)
+- **`plugins`**: dynamically exposes installed `roblox_studio_plugin_host` plugins as `plugin_<id>_<command>`
 
-List windows, then explore. Both are read-only.
+### Resources & Prompts
 
-```python
-from roblox_studio_adapter import RobloxStudio
+- Resources: `studio://status`, `studio://context/brief`
+- Prompts: `explore-place`, `change-and-verify`, `rojo-sync-and-test`
 
-with RobloxStudio.connect() as agent:
-    for studio in agent.studios():
-        print(studio.name, studio.id, studio.mode)
-    report = agent.loop.explore()
-    print(report["mode"], report["services"].keys())
-```
+### Environment variables
 
-With more than one Studio window open, `connect()` raises `AmbiguousStudioError`. Pass `name_contains="Place1"` or `studio_id=...`.
-
-Write a script, then play long enough to see Output. This **does** change the open place. It does not save or publish.
-
-```python
-with RobloxStudio.connect(name_contains="Place1") as agent:
-    agent.scripts.write(
-        "game.ServerScriptService.HelloAgent",
-        "print('hello from the agent')\n",
-        class_name="auto",
-    )
-    report = agent.playtest.run(seconds=3, expect_contains=["hello from the agent"])
-    print(report.passed, report.console.text)
-    print(agent.context.brief())
-```
-
-The same sequence as one call:
-
-```python
-result = agent.loop.change_and_verify(
-    scripts=[{
-        "path": "game.ServerScriptService.HelloAgent",
-        "source": "print('hello from the agent')\n",
-        "class_name": "auto",
-    }],
-    instances=[{
-        "parent": "Workspace",
-        "name": "AgentMarker",
-        "class_name": "Part",
-        "properties": {"Anchored": True, "Size": {"x": 4, "y": 1, "z": 4}},
-    }],
-    seconds=3,
-    expect_contains=["hello from the agent"],
-)
-print(result["evidence"]["schema"], result["evidence"]["passed"])
-```
-
-`result["evidence"]` is plain JSON (`roblox-studio-adapter.evidence/1`, fields in `docs/evidence.schema.json`). `result["playtest"]` stays a `PlaytestReport`.
-
-Runnable copies are in `examples/`. Examples `03`, `04`, and `05` refuse to run until `ROBLOX_STUDIO_CONFIRM=1` is set, because they edit the place or start a playtest.
-
-Save only when a person asked:
-
-```python
-status = agent.save()  # Saved, NotNeeded, or an exception
-```
-
-Tools this package has never wrapped stay callable:
-
-```python
-text = agent.call("list_plugin_actions").text
-```
-
-### What to call
-
-| Question | Call |
+| Variable | Purpose |
 | --- | --- |
-| Which Studio, and is it playing? | `agent.studios()`, `agent.playtest.state()` |
-| What is in the place? | `agent.datamodel.overview()` or `tree(path, max_depth=2)` |
-| One instance's properties | `agent.datamodel.inspect(path)`, then `read_properties` if the list is empty |
-| Find or read a script | `agent.scripts.find`, `grep`, `read` |
-| Create or replace a script | `agent.scripts.write` (stops play first) |
-| Patch a snippet | `agent.scripts.replace` |
-| Create parts | `agent.datamodel.apply(specs)` in chunks of 50 |
-| Run a probe | `agent.luau.query(expression)` |
-| Large terrain write | `agent.terrain.execute(code, readback=...)` |
-| Did the change work? | `agent.playtest.run(seconds=..., expect_contains=[...], expect_absent=[...])` |
-| Keep a record of that playtest | `evidence_record(report)` or `change_and_verify(...)["evidence"]` |
-| Still picture | `agent.capture.screenshot()` |
-| Motion, timing, stutter | `agent.playtest.record(perform)` |
-| Creator docs | `agent.docs.search`, then `agent.docs.read` |
-| Studio skill for this task | `agent.skills.ensure([...])` |
-| Open Cloud | `agent.cloud.invoke("GET", "/cloud/v2/...")` |
-| Remember what happened | `agent.context.brief()` |
+| `RBXMCP_TOOLS` | Default tool groups for `mcp` (default: `core`) |
+| `RBXMCP_STUDIO_NAME` | Auto-select Studio whose name contains this text (legacy fallback: `ROBLOX_STUDIO_NAME`) |
+| `RBXMCP_ARTIFACTS` | Screenshot output folder (legacy fallback: `ROBLOX_STUDIO_ARTIFACTS`) |
+| `RBXMCP_STUDIO_MCP_CMD` | Custom Studio MCP launcher command |
+| `RBXMCP_CONFIRM` | Set to `1` to allow mutating examples/plugin commands (legacy fallback: `ROBLOX_STUDIO_CONFIRM`) |
+| `ROJO_PROJECT_DIR` | Default project directory for `rojo_sync` |
 
-`agent.loop.explore` and `agent.loop.change_and_verify` are plan/build/test shortcuts. The agent still decides what to build.
+## Use it as a Python library
 
-For anything not covered here, use `agent.docs.search` and `agent.docs.read` rather than guessing a Creator Hub URL.
+```python
+from rbx_mcp_server import RobloxStudio
+
+with RobloxStudio.connect(name_contains="Place1") as agent:
+    result = agent.loop.change_and_verify(
+        scripts=[{
+            "path": "game.ServerScriptService.HelloAgent",
+            "source": "print('hello from the agent')\n",
+            "class_name": "auto",
+        }],
+        instances=[{
+            "parent": "Workspace",
+            "name": "AgentMarker",
+            "class_name": "Part",
+            "properties": {
+                "Anchored": True,
+                "Size": {"x": 4, "y": 1, "z": 4},
+                "Color": {"r": 0.2, "g": 0.6, "b": 1.0},
+            },
+            "tags": ["AgentCreated"],
+        }],
+        seconds=3,
+        expect_contains=["hello from the agent"],
+    )
+    print(result["evidence"]["schema"], result["evidence"]["passed"])
+```
+
+Runnable copies are in `examples/`. Examples `03`, `04`, and `05` refuse to run until `RBXMCP_CONFIRM=1` (or `ROBLOX_STUDIO_CONFIRM=1`) is set.
 
 ## Errors and retries
 
-Reads (`script_read`, tree search, console, docs) retry on a dropped connection, a timeout, or a 503/429-style result: 0.4s, 1.0s, 2.5s, then a reconnect.
+- **Reads** retry on dropped pipes, timeouts, or 503/429 results (0.4s, 1.0s, 2.5s, reconnect).
+- **Mutations** are never retried. A dropped pipe raises `AmbiguousOutcome`; read back before sending again.
+- **Unlisted live tools** default to `retry="mutation", mutates=True` unless Studio's `tools/list` metadata explicitly sets `annotations.readOnlyHint: true`.
+- **Tool aliases** transparently map legacy/current Studio tool names (e.g. `list_skills` ↔ `list_roblox_skills`, `skill` ↔ `get_roblox_skill`).
 
-Writes are not retried. If the connection drops after a write, you get `AmbiguousOutcome`: the edit may already be in the place, so read it back before sending it again. If a write times out, you get `TimeoutError` and the call may still be running in Studio.
-
-Other errors worth catching:
-
-- `NoStudioError`, `AmbiguousStudioError`: zero windows, or more than one and no selector.
-- `ModeError`: the tool's datamodel does not match play state. Script edits need Edit. Keyboard, mouse, character navigation, and video need Client. During play, pass `datamodel="Client"` or `"Server"` yourself.
-- `ToolUnavailable`: documented by Roblox but not advertised by this Studio.
-- `UnyieldingLuau`: the snippet looks like it will stall Studio's main thread. Chunk it with `task.wait()`, or pass `allow_unyielding=True` once you have read the code.
-- `TerrainWriteUnconfirmed`: a terrain write timed out. `readback` holds what the region looks like now. Check it before writing again.
-- `HighRiskRefused`: Open Cloud publish, bans, secrets, data-store writes. Pass `allow_high_risk=True` only after a person confirms.
-- `NeedsUserAction`: `save_place` needs the user, often for the first save of a new place.
-- `PermissionDenied`: Open Cloud returned 403. Ask the user to enable the scope.
-
-Library screenshots go under `.studio-adapter/artifacts`. Script source is cached up to about 80,000 characters. `context.brief()` is the string to give back to the model, not the raw tool log.
-
-## Rojo sync
-
-`rojo_sync` (MCP tool, or `roblox_studio_adapter.rojo_sync.sync(agent, project_dir)`) runs `rojo sourcemap` and writes every script whose source differs from Studio. `dry_run` only compares. `prune` deletes Studio scripts under managed folders that the project no longer has. It refuses to write while `rojo serve` is serving the same project, unless `force` is set. Pick one writer.
+Key exceptions: `NoStudioError`, `AmbiguousStudioError`, `ModeError`, `ToolUnavailable`, `UnyieldingLuau`, `TerrainWriteUnconfirmed`, `HighRiskRefused`, `NeedsUserAction`, `PermissionDenied`, `AmbiguousOutcome`.
 
 ## Plugins
 
-`plugins/host` is a small installer and CLI (`roblox-plugins`). A plugin depends on the adapter; the adapter never imports plugins. Terrain generation lives in its own plugin, [digitizables/roblox-terrain](https://github.com/digitizables/roblox-terrain). See `docs/plugins.md` and `plugins/host/README.md`.
-
-## Extending
-
-When Roblox ships a new tool, `doctor` lists it under "advertised tools with no overlay". You can call it right away:
-
-```python
-agent.call("some_new_tool", {"flag": True})
-```
-
-To tell the session how to retry it and which datamodel it needs:
-
-```python
-from roblox_studio_adapter.catalog import ToolSpec
-
-agent.session.registry.add_overlay(ToolSpec(
-    name="some_new_tool",
-    group="session",
-    summary="What the new tool does.",
-    datamodels=("Edit",),
-    retry="mutation",
-    mutates=True,
-    timeout=120,
-))
-```
-
-`retry` is `"read"`, `"mutation"`, or `"job"`. A tool marked `documented_only=True` raises `ToolUnavailable` until `tools/list` advertises it.
-
-## Limits worth knowing
-
-More in `docs/limitations.md` and `docs/agent-playbook.md`.
-
-- Two path styles. Script tools want `game.ServerScriptService.Hello`. Tree and inspect want `Workspace.Baseplate`, with no `game.` prefix. An instance whose name contains `.` cannot be addressed by path.
-- `multi_edit` runs in Edit only. Play-mode copies disappear on stop. Edit, play, stop, then edit again.
-- `start_stop_play` is a solo playtest. It does not start Test Here, Team Test, or a multi-client session.
-- `search_game_tree` truncates (head 200, depth 10). Use `overview()` or `walk()` instead of dumping the whole game.
-- `inspect_instance` sometimes returns no properties for a service. Use `read_properties`.
-- `generate_material` returns a base material and a variant. You still set `Material` and `MaterialVariant` on the part. `auto_setup_avatar` takes minutes; use `agent.call(..., timeout=420)`.
-- There is no terrain tool in Studio's catalog. Terrain goes through `execute_luau`, one region of at most 4,194,304 voxels per call.
-- `save_place` never publishes. `submit_feedback` is only called through `agent.feedback`.
-- Script Sync, Rojo, and this package can all write the same script. Pick one writer.
-- DataStore and MemoryStore calls made through `execute_luau` hit the live game when those scopes are on.
-- One `RobloxStudio` serializes its calls. Do not share it across threads.
+`plugins/host` provides plugin discovery, config, and the `roblox-plugins` CLI. Plugins register via the `rbx_mcp_server.plugins` entry point group (legacy `roblox_studio.plugins` is also scanned) or a `plugins/*/plugin.json` folder. See [docs/plugins.md](docs/plugins.md) and [plugins/host/README.md](plugins/host/README.md).
 
 ## Tests
-
-From the repository root:
 
 ```powershell
 $env:PYTHONPATH = "src;plugins/host/src"
@@ -265,11 +183,12 @@ python -m unittest discover -s tests -v
 ## Layout
 
 ```
-src/roblox_studio_adapter/   client, session, services, MCP server, Rojo sync
-plugins/host/                plugin discovery, config, and the roblox-plugins CLI
-examples/                    read-only and opt-in mutating samples
-docs/                        architecture, playbook, tool catalog, limits, evidence, sources
-tests/                       framing, parsers, session, MCP server, terrain, plugin host
+src/rbx_mcp_server/   MCP server, client, session, services, Rojo sync, CLI
+plugins/host/         plugin discovery, config, and roblox-plugins CLI
+examples/             read-only and opt-in mutating samples
+docs/                 architecture, playbook, tool catalog, limits, evidence, sources
+tests/                framing, parsers, session, MCP server, terrain, plugin host
+.github/workflows/    CI on Windows and macOS (Python 3.11–3.13)
 ```
 
 ## License

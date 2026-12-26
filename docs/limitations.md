@@ -1,17 +1,18 @@
 # Limitations and best practices
 
-Observed against Studio MCP on 2026-11-23 (`StudioMCP.exe` from `version-8d7a1009c17e4ff8`) and the docs listed in `sources.md`. Re-check with `python -m roblox_studio_adapter doctor` after a Studio update. The live tool list wins.
+Observed against Studio MCP (initial probe `2026-11-23`, refreshed against live schemas `2026-12-26`) and the docs listed in `sources.md`. Re-check with `python -m rbx_mcp_server doctor --strict` after a Studio update. The live tool list wins.
 
-## Docs versus this build
+## Docs versus live builds
 
-| Docs say | This build did |
+| Item | Current status |
 | --- | --- |
-| `generate_animation`, `generate_avatar` exist | Not advertised. Calling them raises `ToolUnavailable`. |
-| `subagent` types include `playtest` | Description listed `explore`, `screen_capture`, `unit_test`. Use `PlaytestService`. |
-| `http_get` can read docs | Only `.md` and `llms.txt` under Creator docs, the engine reference, cloud reference, performance docs, or `github.com/Roblox/libmp`. |
-| Search is `GET /docs/api/search?q=` | That URL is not on the `http_get` allowlist. `DocsService.search` uses `urllib` from this process. |
+| `generate_animation`, `generate_avatar` | Now advertised by live Studio builds (cleared `documented_only`). |
+| `list_skills`, `skill` | Renamed in live Studio to `list_roblox_skills` and `get_roblox_skill`. `TOOL_ALIASES` resolves both directions. |
+| `subagent` types | Live description offers `explore`, `screen_capture`, and `unit_test`. Use `PlaytestService` for playtests. |
+| `http_get` docs access | Only `.md` and `llms.txt` under Creator docs, the engine reference, cloud reference, performance docs, or `github.com/Roblox/libmp`. |
+| Search `/docs/api/search?q=` | Not on the `http_get` allowlist. `DocsService.search` uses `urllib` from this process. |
 
-`doctor` prints catalog tools missing from the live server, and live tools the overlay does not know.
+`doctor` prints catalog tools missing from the live server, and live tools the overlay does not know. Pass `--strict` to exit `1` on drift.
 
 ## Data model
 
@@ -22,7 +23,7 @@ Observed against Studio MCP on 2026-11-23 (`StudioMCP.exe` from `version-8d7a100
 - Up to 20 inspect hits when the match is not unique.
 - `multi_edit` is Edit only. Writing a script while a playtest is running stops the playtest.
 - Changes made in Play do not persist. Stop resets the runtime DataModel. Edit the Edit DataModel.
-- `datamodel.apply` will not set `Source`. It will not destroy `Workspace`, `Lighting`, or `ServerScriptService`. Destroy is still an edit-session delete. Studio undo can bring the instance back. The package does not call undo.
+- `datamodel.apply` will not set `Source` and wraps Edit batches in `ChangeHistoryService` undo recordings by default. `datamodel.destroy` refuses to destroy any top-level service (`"." not in target`). Studio undo can bring the instance back.
 - Client and Server during play are different copies. StreamingEnabled means the client tree is a subset. Pass the datamodel you mean.
 
 ## Play and input

@@ -106,26 +106,31 @@ def _from_entry_points() -> list[PluginRecord]:
         selected = entry_points()
     except Exception as exc:
         return [_broken("entry-points", "", "entry-point", None, f"entry point scan failed: {exc}")]
-    group = selected.select(group="roblox_studio.plugins") if hasattr(selected, "select") else selected.get("roblox_studio.plugins", [])
     records: list[PluginRecord] = []
-    for entry in group:
-        try:
-            loaded = entry.load()
-            plugin = loaded() if callable(loaded) else loaded
-            manifest = plugin.manifest()
-            records.append(
-                PluginRecord(
-                    id=manifest.id,
-                    plugin=plugin,
-                    manifest=manifest,
-                    source=f"entry-point:{entry.value}",
-                    path=None,
-                    version=manifest.version,
+    seen_ids: set[str] = set()
+    for group_name in ("rbx_mcp_server.plugins", "roblox_studio.plugins"):
+        group = selected.select(group=group_name) if hasattr(selected, "select") else selected.get(group_name, [])
+        for entry in group:
+            try:
+                loaded = entry.load()
+                plugin = loaded() if callable(loaded) else loaded
+                manifest = plugin.manifest()
+                if manifest.id in seen_ids:
+                    continue
+                seen_ids.add(manifest.id)
+                records.append(
+                    PluginRecord(
+                        id=manifest.id,
+                        plugin=plugin,
+                        manifest=manifest,
+                        source=f"entry-point:{entry.value}",
+                        path=None,
+                        version=manifest.version,
+                    )
                 )
-            )
-        except Exception as exc:
-            name = getattr(entry, "name", "plugin")
-            records.append(_broken(str(name), "", f"entry-point:{getattr(entry, 'value', '')}", None, str(exc)))
+            except Exception as exc:
+                name = getattr(entry, "name", "plugin")
+                records.append(_broken(str(name), "", f"entry-point:{getattr(entry, 'value', '')}", None, str(exc)))
     return records
 
 

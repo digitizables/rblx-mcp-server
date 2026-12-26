@@ -59,7 +59,7 @@ def connect_port(
     name_contains: str | None = None,
 ) -> tuple[Any, AdapterPort]:
     """Open the adapter and return ``(agent, port)``. The caller closes the agent."""
-    from roblox_studio_adapter import RobloxStudio
+    from rbx_mcp_server import RobloxStudio
 
     agent = RobloxStudio.connect(studio_id=studio_id, name_contains=name_contains)
     return agent, AdapterPort(agent, progress)

@@ -1,6 +1,6 @@
 # Plugins
 
-Plugins sit beside `roblox-studio-adapter`. The adapter stays a client for Studio's MCP server. A plugin depends on the adapter. The adapter does not import plugins.
+Plugins sit beside `rbx-mcp-server`. The adapter stays a client for Studio's MCP server. A plugin depends on the adapter. The adapter does not import plugins.
 
 ```
 plugins/host/    roblox-studio-plugin-host, and the roblox-plugins CLI
