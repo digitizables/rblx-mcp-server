@@ -5,6 +5,12 @@
     <img alt="RblxMCP" src="assets/rblxmcp-logo-light.svg" height="64">
   </picture>
 </p>
+<p align="center">
+  <img alt="Undo-Wrapped Edits" src="assets/tag-undo-wrapped.svg" height="28">
+  <img alt="Probe-Verified Play" src="assets/tag-probe-verified.svg" height="28">
+  <img alt="Spatial & Rojo Sync" src="assets/tag-spatial-rojo.svg" height="28">
+  <img alt="Zero-Dep Stdlib" src="assets/tag-zero-dep.svg" height="28">
+</p>
 
 ---
 
