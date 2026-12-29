@@ -5,8 +5,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from rbx_mcp_server.errors import ToolFailed, UnyieldingLuau
-from rbx_mcp_server.luau_gen import json_query, yield_risk
+from rbx_mcp_server.errors import EditError, ToolFailed, UnyieldingLuau
+from rbx_mcp_server.luau_gen import json_exec, json_query, yield_risk
 from rbx_mcp_server.parsers import extract_json
 from rbx_mcp_server.session import Session
 
@@ -27,11 +27,16 @@ class LuauService:
         warning = yield_risk(code)
         if warning and not allow_unyielding:
             raise UnyieldingLuau(warning)
+        if timeout is not None and (timeout <= 0 or timeout > 900):
+            raise EditError("execute_luau timeout must be between 0 and 900 seconds.")
         if undo_name:
             from rbx_mcp_server.luau_gen import wrap_undo_recording
 
             code = wrap_undo_recording(code, undo_name)
-        result = self.session.call("execute_luau", {"code": code}, datamodel=datamodel, timeout=timeout)
+        arguments: dict[str, Any] = {"code": code}
+        if timeout is not None:
+            arguments["timeout"] = timeout
+        result = self.session.call("execute_luau", arguments, datamodel=datamodel, timeout=timeout)
         self.session.invalidate_state()
         return result.text
 
@@ -44,6 +49,36 @@ class LuauService:
         if payload.get("ok") is False:
             raise ToolFailed("execute_luau", str(payload.get("error") or raw))
         return payload.get("value")
+
+    def run_structured(
+        self,
+        code: str,
+        *,
+        datamodel: str | None = None,
+        allow_unyielding: bool = False,
+        timeout: float | None = None,
+        undo_name: str | None = None,
+    ) -> Any:
+        """Run a Luau expression or block and return JSON-decoded structured output."""
+        warning = yield_risk(code)
+        if warning and not allow_unyielding:
+            raise UnyieldingLuau(warning)
+        wrapped = json_exec(code)
+        raw = self.run(
+            wrapped,
+            datamodel=datamodel,
+            allow_unyielding=True,
+            timeout=timeout,
+            undo_name=undo_name,
+        )
+        payload = extract_json(raw)
+        if not isinstance(payload, dict):
+            raise ToolFailed("execute_luau", raw)
+        if payload.get("ok") is False:
+            raise ToolFailed("execute_luau", str(payload.get("error") or raw))
+        if "values" in payload:
+            return {"values": payload["values"]}
+        return {"value": payload.get("value")}
 
     def run_json(
         self,

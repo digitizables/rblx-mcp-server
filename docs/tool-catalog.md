@@ -35,15 +35,15 @@ The overlay in `src/rbx_mcp_server/catalog.py` is the source of truth for retry 
 | --- | --- | --- |
 | `search_game_tree` | `datamodel.tree`, `children`, `overview`, `walk` | read. Edit, Client, or Server |
 | `inspect_instance` | `datamodel.inspect` | read. Edit, Client, or Server |
-| `execute_luau` | `luau.run`, `luau.query`, `datamodel.apply`, `destroy`, `read_properties` | mutation, because it can change the place. Edit, Client, or Server. Timeout 180s |
+| `execute_luau` | `luau.run`, `luau.query`, `luau.run_structured`, `datamodel.apply`, `datamodel.query_scene`, `destroy`, `read_properties` | mutation, because it can change the place. Edit, Client, or Server. Timeout up to 900s |
 
 ## Play and capture
 
 | Tool | Wrapper | Policy |
 | --- | --- | --- |
-| `start_stop_play` | `playtest.start`, `stop`, `run` | mutation. Solo play only. `expect_contains`, `expect_absent`, Server/Client `probes` before stop, and `evidence_record` (`docs/evidence.md`) |
+| `start_stop_play` | `playtest.start`, `stop`, `run` | mutation. Solo play only. Interactive `steps`, `expect_contains`, `expect_absent`, Server/Client `probes` before stop, and `evidence_record` (`docs/evidence.md`) |
 | `get_console_output` | `playtest.console`, `console_since_snapshot` | read. Full log. Diff it |
-| `screen_capture` | `capture.screenshot` | read. Edit or Client (auto-selected from play state). Timeout 90s. Base64 stored as a file |
+| `screen_capture` | `capture.screenshot` | read. Edit or Client (auto-selected from play state). Supports `focus_path` auto-framing. Timeout 90s. Base64 stored as a file |
 | `video_capture` | `playtest.record` | mutation, Client only. Stop payload keeps `status`, `recording_id`, artifact paths, and `warnings` |
 | `subagent` | `agent.call` only | mutation. No nesting. Do not use it as the playtest loop |
 
@@ -86,7 +86,7 @@ The overlay in `src/rbx_mcp_server/catalog.py` is the source of truth for retry 
 | `create_skill` | `agent.call` | mutation. Name cannot start with `rbx-` |
 | `edit_skill` | `agent.call` | mutation. Built-in `rbx-` skills are not editable |
 | `get_permissions` | `cloud.get_permissions` | read. Assistant permissions for an experience |
-| `request_permission_change` | `cloud.request_permission_change` | mutation. Prompts user in Studio to allow/deny an Open Cloud scope |
+| `request_permission_change` | `cloud.request_permission_change` | mutation. Prompts user in Studio to allow/deny Open Cloud scopes (`permission` or batch `changes`) or `http_domains` |
 | `open_cloud_invoke` | `cloud.invoke` | mutation. Path only. High-risk calls need `allow_high_risk=True` |
 
 `docs.search` and `docs.latest_features` do not use `http_get`. The search API and `latest-features.json` are fetched with `urllib` because Studio would reject those URLs.

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import difflib
 from typing import Any
 
 from rbx_mcp_server.errors import EditError
@@ -106,16 +107,35 @@ class ScriptService:
             if run_context is not None:
                 self._set_run_context(target, run_context)
             self.session.context.remember_script(target, source)
-            return ScriptWriteResult(path=target, created=True, unchanged=False, class_name=chosen, note=note)
+            return ScriptWriteResult(
+                path=target,
+                created=True,
+                unchanged=False,
+                class_name=chosen,
+                note=note,
+                diff=_compact_diff("", source, path=target),
+            )
         if existing == source:
             if run_context is not None:
                 self._set_run_context(target, run_context)
-            return ScriptWriteResult(path=target, created=False, unchanged=True, class_name=class_name, note="source already matches")
+            return ScriptWriteResult(
+                path=target,
+                created=False,
+                unchanged=True,
+                class_name=class_name,
+                note="source already matches",
+            )
         self._replace_all(target, existing, source)
         if run_context is not None:
             self._set_run_context(target, run_context)
         self.session.context.remember_script(target, source)
-        return ScriptWriteResult(path=target, created=False, unchanged=False, class_name=class_name)
+        return ScriptWriteResult(
+            path=target,
+            created=False,
+            unchanged=False,
+            class_name=class_name,
+            diff=_compact_diff(existing, source, path=target),
+        )
 
     def replace(
         self,
@@ -176,8 +196,17 @@ class ScriptService:
             "multi_edit",
             {"file_path": target, "edits": payload_edits},
         )
+        updated = document.source
+        for old, new, replace_all in validated:
+            updated = updated.replace(old, new) if replace_all else updated.replace(old, new, 1)
         self.session.context.forget_script(target)
-        return ScriptWriteResult(path=target, created=False, unchanged=False, class_name=None)
+        return ScriptWriteResult(
+            path=target,
+            created=False,
+            unchanged=False,
+            class_name=None,
+            diff=_compact_diff(document.source, updated, path=target),
+        )
 
     def _replace_all(self, target: str, existing: str, source: str) -> None:
         try:
@@ -261,6 +290,25 @@ def escape_luau_pattern(text: str) -> str:
     """Escape a literal so script_grep does not treat it as a Luau pattern."""
     magic = set("().%+-*?[]^$")
     return "".join(f"%{char}" if char in magic else char for char in text)
+
+
+def _compact_diff(before: str, after: str, *, path: str, max_lines: int = 80) -> str:
+    if before == after:
+        return ""
+    lines = list(
+        difflib.unified_diff(
+            before.splitlines(),
+            after.splitlines(),
+            fromfile=f"a/{path}",
+            tofile=f"b/{path}",
+            lineterm="",
+            n=2,
+        )
+    )
+    if len(lines) > max_lines:
+        omitted = len(lines) - max_lines
+        lines = lines[:max_lines] + [f"… ({omitted} more diff line(s))"]
+    return "\n".join(lines)
 
 
 def _resolve_class(path: str, class_name: str | None) -> tuple[str, str]:

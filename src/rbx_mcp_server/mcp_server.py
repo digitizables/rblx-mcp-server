@@ -7,11 +7,12 @@ for MCP hosts (Claude Code, Cursor, Antigravity, custom agents):
     rbxmcp mcp --tools core,cloud,assets
 
 Features over raw Studio MCP:
-- Curated core toolset (19 tools) plus opt-in groups (cloud, assets, input,
+- Curated core toolset (20 tools) plus opt-in groups (cloud, assets, input,
   places, plugins) instead of dumping ~50 low-level schemas into context.
 - Multi-window studio_status + select_studio (no deadlock when 2+ windows are open).
 - Automatic ChangeHistoryService undo waypoints for instance batches and deletes.
-- Structured playtest evidence records with Server/Client probes before stop.
+- Spatial & UI layout scene_query plus auto-framed focus_path screenshots.
+- Structured playtest evidence records with interactive steps and Server/Client probes.
 - Fast incremental Rojo sync (skips unchanged scripts without extra RPCs).
 - Unified roblox_guidance (best practices, skills, docs search/read, latest features).
 - Full MCP annotations, structuredContent, progress notifications, resources, and prompts.
@@ -234,6 +235,11 @@ _INSTANCE_SPEC_SCHEMA: dict[str, Any] = {
         },
         "attributes": {"type": "object"},
         "tags": {"type": "array", "items": {"type": "string"}},
+        "children": {
+            "type": "array",
+            "items": {"type": "object"},
+            "description": "Optional nested child specs (each child's parent defaults to this instance).",
+        },
     },
     "required": ["parent", "name", "class_name"],
 }
@@ -250,6 +256,33 @@ _PROBE_SPEC_SCHEMA: dict[str, Any] = {
         },
     },
     "required": ["id", "expression", "datamodel"],
+}
+
+_PLAYTEST_STEP_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "action": {
+            "type": "string",
+            "enum": ["wait", "luau", "walk_to", "press", "type_text", "click", "screenshot", "probe"],
+        },
+        "seconds": _NUM,
+        "code": _STR,
+        "datamodel": {"type": "string", "enum": ["Server", "Client"]},
+        "allow_unyielding": _BOOL,
+        "instance_path": _STR,
+        "position": _VEC3_ARR,
+        "speed": _NUM,
+        "key": _STR,
+        "times": _INT,
+        "text": _STR,
+        "x": _NUM,
+        "y": _NUM,
+        "button": {"type": "string", "enum": ["left", "right"]},
+        "id": _STR,
+        "expression": _STR,
+        "equals": {"type": ["string", "number", "boolean", "object", "array", "null"]},
+    },
+    "required": ["action"],
 }
 
 
@@ -355,7 +388,31 @@ def _inspect(agent: Any, args: dict[str, Any]) -> ToolOutput:
     return _json_output({"matches": result.matches, "truncated": result.truncated_matches})
 
 
-def _luau(agent: Any, args: dict[str, Any]) -> list[dict[str, Any]]:
+def _scene_query(agent: Any, args: dict[str, Any]) -> ToolOutput:
+    kwargs: dict[str, Any] = {
+        "class_name": args.get("class_name") or None,
+        "tag": args.get("tag") or None,
+        "name_contains": args.get("name_contains") or None,
+        "properties": args.get("properties") or None,
+        "include_spatial": bool(args.get("include_spatial", True)),
+        "limit": int(args.get("limit", 50)),
+    }
+    if args.get("datamodel"):
+        kwargs["datamodel"] = args["datamodel"]
+    result = agent.datamodel.query_scene(args.get("root") or "Workspace", **kwargs)
+    return _json_output(result)
+
+
+def _luau(agent: Any, args: dict[str, Any]) -> ToolOutput | list[dict[str, Any]]:
+    if args.get("return_json"):
+        payload = agent.luau.run_structured(
+            args["code"],
+            datamodel=args.get("datamodel"),
+            allow_unyielding=bool(args.get("allow_unyielding", False)),
+            timeout=args.get("timeout"),
+            undo_name=args.get("undo_name") or None,
+        )
+        return _json_output(payload if isinstance(payload, dict) else {"value": payload})
     text = agent.luau.run(
         args["code"],
         datamodel=args.get("datamodel"),
@@ -367,10 +424,18 @@ def _luau(agent: Any, args: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _script_read(agent: Any, args: dict[str, Any]) -> list[dict[str, Any]]:
-    kwargs: dict[str, Any] = {"start": args.get("start"), "end": args.get("end")}
+    start = args.get("start")
+    end = args.get("end")
+    kwargs: dict[str, Any] = {"start": start, "end": end}
     if args.get("datamodel"):
         kwargs["datamodel"] = args["datamodel"]
     document = agent.scripts.read(args["path"], **kwargs)
+    if args.get("line_numbers", True):
+        first_line = int(start) if start is not None else 1
+        if hasattr(document, "numbered_source"):
+            return _text(document.numbered_source(start=first_line))
+        lines = str(document.source).splitlines()
+        return _text("\n".join(f"{idx}→{line}" for idx, line in enumerate(lines, start=first_line)) if lines else "")
     return _text(document.source)
 
 
@@ -433,15 +498,18 @@ def _playtest(agent: Any, args: dict[str, Any]) -> ToolOutput:
 
     seconds = float(args.get("seconds", 4))
     _emit_progress(0, 3, f"Running playtest ({seconds:.1f}s)")
-    report = agent.playtest.run(
-        seconds=seconds,
-        screenshot=bool(args.get("screenshot", True)),
-        stop=bool(args.get("stop", True)),
-        expect_contains=args.get("expect_contains") or None,
-        expect_absent=args.get("expect_absent") or None,
-        forbid_errors=bool(args.get("forbid_errors", True)),
-        probes=args.get("probes") or None,
-    )
+    run_kwargs: dict[str, Any] = {
+        "seconds": seconds,
+        "screenshot": bool(args.get("screenshot", True)),
+        "stop": bool(args.get("stop", True)),
+        "expect_contains": args.get("expect_contains") or None,
+        "expect_absent": args.get("expect_absent") or None,
+        "forbid_errors": bool(args.get("forbid_errors", True)),
+        "probes": args.get("probes") or None,
+    }
+    if args.get("steps"):
+        run_kwargs["steps"] = args["steps"]
+    report = agent.playtest.run(**run_kwargs)
     _emit_progress(2, 3, "Building evidence record")
     record = evidence_record(report, studio_id=getattr(agent.session, "studio_id", None))
     _emit_progress(3, 3, "Playtest complete")
@@ -455,6 +523,12 @@ def _screenshot(agent: Any, args: dict[str, Any]) -> list[dict[str, Any]]:
         "position": tuple(position) if position else None,
         "look_at": tuple(look_at) if look_at else None,
     }
+    if args.get("focus_path"):
+        kwargs["focus_path"] = args["focus_path"]
+        if args.get("angle"):
+            kwargs["angle"] = args["angle"]
+        if args.get("distance_scale") is not None:
+            kwargs["distance_scale"] = float(args["distance_scale"])
     if args.get("datamodel"):
         kwargs["datamodel"] = args["datamodel"]
     paths = agent.capture.screenshot(**kwargs)
@@ -568,17 +642,23 @@ def _open_cloud(agent: Any, args: dict[str, Any]) -> ToolOutput:
         return _json_output(agent.cloud.get_permissions(experience_id=args.get("experience_id")))
     if action == "request_permission_change":
         permission = args.get("permission")
+        changes = args.get("changes")
+        http_domains = args.get("http_domains")
         reason = args.get("reason")
-        if not permission or not reason:
-            raise ValueError("permission and reason are required for request_permission_change")
-        return _json_output(
-            agent.cloud.request_permission_change(
-                permission,
-                allowed=bool(args.get("allowed", True)),
-                reason=reason,
-                experience_id=args.get("experience_id"),
+        if not reason or (not permission and not changes and http_domains is None):
+            raise ValueError(
+                "reason and at least one of permission, changes, or http_domains are required for request_permission_change"
             )
-        )
+        req_kwargs: dict[str, Any] = {
+            "allowed": bool(args.get("allowed", True)),
+            "reason": reason,
+            "experience_id": args.get("experience_id"),
+        }
+        if changes is not None:
+            req_kwargs["changes"] = changes
+        if http_domains is not None:
+            req_kwargs["http_domains"] = http_domains
+        return _json_output(agent.cloud.request_permission_change(permission, **req_kwargs))
     if action == "invoke":
         method = args.get("method")
         endpoint = args.get("endpoint")
@@ -894,13 +974,33 @@ def _build_core_tools() -> list[Tool]:
             idempotent=True,
         ),
         Tool(
+            "scene_query",
+            "Query descendants under a root (default 'Workspace') by class_name, CollectionService tag, or "
+            "name_contains, returning spatial bounds/positions (BasePart/Model) and GUI layout "
+            "(AbsolutePosition, AbsoluteSize, off_screen, zero_size, Text) plus optional properties. Read-only.",
+            _obj({
+                "root": _STR,
+                "class_name": _STR,
+                "tag": _STR,
+                "name_contains": _STR,
+                "properties": _STRS,
+                "include_spatial": _BOOL,
+                "limit": _INT,
+                "datamodel": _DATAMODEL,
+            }),
+            _scene_query,
+            read_only=True,
+            idempotent=True,
+        ),
+        Tool(
             "luau",
-            "Run Luau in Studio (execute_luau). Return a value to see it. Refuses code that looks like it "
-            "would stall the main thread unless allow_unyielding is true. Optional undo_name wraps Edit calls "
-            "in a ChangeHistoryService undo waypoint.",
+            "Run Luau in Studio (execute_luau). Set return_json=true to auto-encode returned Vector3/CFrame/"
+            "Color3/Instance/tables as JSON. Refuses code that looks like it would stall the main thread unless "
+            "allow_unyielding is true. Optional undo_name wraps Edit calls in a ChangeHistoryService undo waypoint.",
             _obj({
                 "code": _STR,
                 "datamodel": _DATAMODEL,
+                "return_json": _BOOL,
                 "allow_unyielding": _BOOL,
                 "timeout": _NUM,
                 "undo_name": _STR,
@@ -910,8 +1010,15 @@ def _build_core_tools() -> list[Tool]:
         ),
         Tool(
             "script_read",
-            "Read a script. Path like 'game.ServerScriptService.Main'. Read-only.",
-            _obj({"path": _STR, "start": _INT, "end": _INT, "datamodel": _DATAMODEL}, ["path"]),
+            "Read a script (line-numbered by default; set line_numbers=false for raw source). "
+            "Path like 'game.ServerScriptService.Main'. Read-only.",
+            _obj({
+                "path": _STR,
+                "start": _INT,
+                "end": _INT,
+                "line_numbers": _BOOL,
+                "datamodel": _DATAMODEL,
+            }, ["path"]),
             _script_read,
             read_only=True,
             idempotent=True,
@@ -962,8 +1069,8 @@ def _build_core_tools() -> list[Tool]:
         ),
         Tool(
             "apply_instances",
-            "Create or update instances in yielding chunks wrapped in a Studio undo waypoint. "
-            "Supports properties, attributes, and CollectionService tags.",
+            "Create or update instances (including nested 'children' trees) in yielding chunks wrapped in a "
+            "Studio undo waypoint. Supports properties, attributes, and CollectionService tags.",
             _obj({
                 "instances": {"type": "array", "items": _INSTANCE_SPEC_SCHEMA},
                 "chunk_size": _INT,
@@ -982,10 +1089,12 @@ def _build_core_tools() -> list[Tool]:
         ),
         Tool(
             "playtest",
-            "Solo playtest: play for N seconds, run Server/Client probes, screenshot, stop. Returns an "
-            "rbx-mcp-server.evidence/1 record (passed, failures, console excerpt, probe values) plus the image.",
+            "Solo playtest: play, run optional action steps (wait, luau, walk_to, press, type_text, click, "
+            "screenshot, probe), wait N seconds, run final Server/Client probes, screenshot, stop. Returns an "
+            "rbx-mcp-server.evidence/1 record (passed, failures, console excerpt, probe values) plus images.",
             _obj({
                 "seconds": _NUM,
+                "steps": {"type": "array", "items": _PLAYTEST_STEP_SCHEMA},
                 "expect_contains": _STRS,
                 "expect_absent": _STRS,
                 "forbid_errors": _BOOL,
@@ -1005,9 +1114,13 @@ def _build_core_tools() -> list[Tool]:
         ),
         Tool(
             "screenshot",
-            "Capture the viewport as an image. In Edit mode pass position and look_at "
-            "([x,y,z] each) to frame a shot; during play leave both empty.",
+            "Capture the viewport as an image. In Edit mode pass focus_path (auto-frames an instance's "
+            "bounding box from angle='isometric'|'front'|'back'|'left'|'right'|'top') or raw position and "
+            "look_at ([x,y,z] each); during play leave all empty for the player camera.",
             _obj({
+                "focus_path": _STR,
+                "angle": {"type": "string", "enum": ["isometric", "front", "back", "left", "right", "top"]},
+                "distance_scale": _NUM,
                 "position": _VEC3_ARR,
                 "look_at": _VEC3_ARR,
                 "datamodel": {
@@ -1112,6 +1225,16 @@ def _build_cloud_tools() -> list[Tool]:
                 "allow_high_risk": _BOOL,
                 "permission": _STR,
                 "allowed": _BOOL,
+                "changes": {
+                    "type": "array",
+                    "items": _obj({"permission": _STR, "allowed": _BOOL}, ["permission", "allowed"]),
+                    "description": "Batch permission changes approved together in one Studio prompt.",
+                },
+                "http_domains": {
+                    "type": "array",
+                    "items": _STR,
+                    "description": "Full list of HTTP domains scripts may call (empty array allows none).",
+                },
                 "reason": _STR,
                 "experience_id": _INT,
             }, ["action"]),
@@ -1409,7 +1532,8 @@ PROMPTS: dict[str, dict[str, Any]] = {
         "text": (
             "1. Call studio_status (and select_studio if multiple windows are open).\n"
             "2. Call tree with overview=true to inspect the main services without dumping the whole DataModel.\n"
-            "3. Summarize the project layout, key scripts, and any warnings."
+            "3. Use scene_query for spatial bounds/tags/attributes or GuiObject layout under StarterGui.\n"
+            "4. Summarize the project layout, key scripts, and any warnings."
         ),
     },
     "change-and-verify": {
@@ -1419,8 +1543,8 @@ PROMPTS: dict[str, dict[str, Any]] = {
         "text": (
             "Goal: {goal}\n"
             "1. Call roblox_guidance (best_practices / list_skills) before using engine APIs from memory.\n"
-            "2. Edit scripts with script_write/script_replace and instances with apply_instances (undo-wrapped).\n"
-            "3. Call playtest with expect_contains / expect_absent / probes to verify runtime behavior.\n"
+            "2. Edit scripts with script_write/script_replace and instances with apply_instances (undo-wrapped, supports nested children).\n"
+            "3. Call screenshot(focus_path=...) for visual edit-time checks, or playtest with steps / expect_contains / probes to verify runtime behavior.\n"
             "4. Report the rbx-mcp-server.evidence/1 verdict and any follow-up fixes needed."
         ),
     },
@@ -1529,9 +1653,12 @@ class Server:
             "instructions": (
                 "RbxMCP drives open (or headless) Roblox Studio windows. Call studio_status first; if multiple "
                 "windows are open, call select_studio. Before any Roblox task or using engine APIs from memory, "
-                "call roblox_guidance (list_skills / get_skill and best_practices). Edit-mode changes persist in "
-                "the place and use Studio undo waypoints, but nothing here saves or publishes unless explicitly "
-                "confirmed. For Rojo projects, run rojo_sync before playtest so Studio matches Git."
+                "call roblox_guidance (list_skills / get_skill and best_practices). Prefer scene_query for "
+                "spatial/UI layout, screenshot(focus_path=...) for auto-framed views, apply_instances (with "
+                "nested children) for undo-wrapped builds, and playtest(steps=..., probes=...) for runtime "
+                "verification. Edit-mode changes persist in the place and use Studio undo waypoints, but "
+                "nothing here saves or publishes unless explicitly confirmed. For Rojo projects, run "
+                "rojo_sync before playtest so Studio matches Git."
             ),
         }
 

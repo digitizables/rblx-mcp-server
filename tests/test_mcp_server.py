@@ -489,6 +489,119 @@ class CallTests(unittest.TestCase):
         self.assertEqual(reconnected.session.studio_id, "id-2")
         self.assertGreaterEqual(len(selected_calls), 2)
 
+    def test_new_core_enhancements_scene_query_luau_json_script_numbers_focus_and_steps(self) -> None:
+        core_tools = {t.name: t for t in build_tools("core")}
+        self.assertEqual(len(core_tools), 20)
+        self.assertIn("scene_query", core_tools)
+        self.assertTrue(core_tools["scene_query"].read_only)
+        self.assertIn("return_json", core_tools["luau"].schema["properties"])
+        self.assertIn("line_numbers", core_tools["script_read"].schema["properties"])
+        self.assertIn("focus_path", core_tools["screenshot"].schema["properties"])
+        self.assertIn("steps", core_tools["playtest"].schema["properties"])
+        self.assertIn("children", core_tools["apply_instances"].schema["properties"]["instances"]["items"]["properties"])
+
+        seen: list[tuple] = []
+        fake_agent = SimpleNamespace(
+            datamodel=SimpleNamespace(
+                query_scene=lambda root, **kw: seen.append(("scene_query", root, kw))
+                or {"ok": True, "root": root, "matched": 1, "returned": 1, "truncated": False, "items": []},
+            ),
+            luau=SimpleNamespace(
+                run_structured=lambda code, **kw: seen.append(("run_structured", code, kw)) or {"value": {"x": 1}},
+                run=lambda code, **kw: seen.append(("run", code, kw)) or "plain",
+            ),
+            scripts=SimpleNamespace(
+                read=lambda path, **kw: seen.append(("read", path, kw))
+                or SimpleNamespace(source="local a = 1\nlocal b = 2"),
+            ),
+            capture=SimpleNamespace(
+                screenshot=lambda **kw: seen.append(("screenshot", kw)) or [],
+            ),
+            playtest=SimpleNamespace(
+                run=lambda **kw: seen.append(("playtest", kw))
+                or SimpleNamespace(
+                    mode_before="Edit",
+                    mode_after="Edit",
+                    started=True,
+                    stopped=True,
+                    seconds=0,
+                    console=SimpleNamespace(text="", reset=False, errors=[], warnings=[]),
+                    screenshots=[],
+                    video=None,
+                    passed=True,
+                    failures=[],
+                    checks=[],
+                    probes=[],
+                    notes=[],
+                ),
+            ),
+            session=SimpleNamespace(studio_id="s-1"),
+        )
+        server = Server(Connection(factory=lambda: fake_agent))
+
+        sq = server.handle(_request("tools/call", {
+            "name": "scene_query",
+            "arguments": {"root": "StarterGui", "class_name": "GuiObject", "limit": 20},
+        }))
+        assert sq is not None
+        self.assertFalse(sq["result"]["isError"])
+        self.assertEqual(sq["result"]["structuredContent"]["root"], "StarterGui")
+
+        lj = server.handle(_request("tools/call", {
+            "name": "luau",
+            "arguments": {"code": "return { x = 1 }", "return_json": True},
+        }))
+        assert lj is not None
+        self.assertEqual(lj["result"]["structuredContent"], {"value": {"x": 1}})
+
+        sr_num = server.handle(_request("tools/call", {
+            "name": "script_read",
+            "arguments": {"path": "game.ServerScriptService.M", "start": 5, "end": 6},
+        }))
+        assert sr_num is not None
+        self.assertEqual(sr_num["result"]["content"][0]["text"], "5→local a = 1\n6→local b = 2")
+
+        sr_raw = server.handle(_request("tools/call", {
+            "name": "script_read",
+            "arguments": {"path": "game.ServerScriptService.M", "line_numbers": False},
+        }))
+        assert sr_raw is not None
+        self.assertEqual(sr_raw["result"]["content"][0]["text"], "local a = 1\nlocal b = 2")
+
+        server.handle(_request("tools/call", {
+            "name": "screenshot",
+            "arguments": {"focus_path": "Workspace.Model", "angle": "top", "distance_scale": 2.0},
+        }))
+        self.assertEqual(seen[-1][1]["focus_path"], "Workspace.Model")
+        self.assertEqual(seen[-1][1]["angle"], "top")
+
+        server.handle(_request("tools/call", {
+            "name": "playtest",
+            "arguments": {"seconds": 1, "steps": [{"action": "wait", "seconds": 0.5}]},
+        }))
+        self.assertEqual(seen[-1][1]["steps"], [{"action": "wait", "seconds": 0.5}])
+
+        # open_cloud supports batch changes and http_domains for request_permission_change
+        cloud_calls: list[tuple] = []
+        cloud_agent = SimpleNamespace(
+            cloud=SimpleNamespace(
+                request_permission_change=lambda perm, **kw: cloud_calls.append((perm, kw)) or {"ok": True},
+            ),
+        )
+        cloud_tools = build_tools("cloud")
+        cloud_server = Server(Connection(factory=lambda: cloud_agent), tools=cloud_tools)
+        oc = cloud_server.handle(_request("tools/call", {
+            "name": "open_cloud",
+            "arguments": {
+                "action": "request_permission_change",
+                "reason": "Allow HTTP",
+                "http_domains": ["example.com"],
+            },
+        }))
+        assert oc is not None
+        self.assertFalse(oc["result"]["isError"])
+        self.assertEqual(cloud_calls[0][1]["http_domains"], ["example.com"])
+
 
 SOURCEMAP = {
     "name": "Game",

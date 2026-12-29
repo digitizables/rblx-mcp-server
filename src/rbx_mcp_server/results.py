@@ -106,6 +106,12 @@ class ScriptDocument:
     numbered: bool
     raw_text: str
 
+    def numbered_source(self, start: int = 1) -> str:
+        lines = self.source.splitlines()
+        if not lines:
+            return ""
+        return "\n".join(f"{idx}→{line}" for idx, line in enumerate(lines, start=start))
+
 
 @dataclass
 class SaveStatus:
@@ -168,6 +174,7 @@ class ScriptWriteResult:
     unchanged: bool
     class_name: str | None
     note: str = ""
+    diff: str = ""
 
 
 def plain(value: Any) -> Any:

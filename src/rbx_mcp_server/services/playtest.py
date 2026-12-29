@@ -57,8 +57,9 @@ class PlaytestService:
         expect_absent: list[str] | None = None,
         forbid_errors: bool = True,
         probes: list[dict] | None = None,
+        steps: list[dict[str, Any]] | None = None,
     ) -> PlaytestReport:
-        """Play, wait, collect new output and an optional screenshot, then stop.
+        """Play, wait, run optional action steps, collect output/probes/screenshots, then stop.
 
         ``seconds`` is waited in this process. Studio keeps simulating. Do not
         busy-wait inside execute_luau. The playtest camera is left alone;
@@ -69,13 +70,18 @@ class PlaytestService:
         ``probes`` are Luau expressions run on Server or Client while the
         playtest is still going, before stop deletes that copy. Each probe
         is ``{"id", "expression", "datamodel"}`` and may set ``equals``.
+        ``steps`` are ordered runtime actions (``wait``, ``luau``, ``walk_to``,
+        ``press``, ``type_text``, ``click``, ``screenshot``, ``probe``) run
+        during the playtest before final probes and screenshot.
         ``passed`` is true when every named check succeeded. It is null when
         the caller asked for no judgment (``forbid_errors`` false, both lists
-        empty, and no probes). Store the JSON form with ``evidence_record``.
+        empty, and no probes/steps). Store the JSON form with ``evidence_record``.
         """
         contains = _needles(expect_contains, "expect_contains")
         absent = _needles(expect_absent, "expect_absent")
-        probe_specs = _probe_specs(probes)
+        step_specs = _step_specs(steps)
+        step_probe_ids = {step["probe"]["id"] for step in step_specs if step["action"] == "probe"}
+        probe_specs = _probe_specs(probes, reserved_ids=step_probe_ids)
         before = self.state()
         started = not before.playing
         if started:
@@ -86,15 +92,26 @@ class PlaytestService:
         delta = ConsoleDelta(text="", reset=False)
         probe_rows: list[dict] = []
         probe_checks: list[CheckResult] = []
+        step_notes: list[str] = []
+        step_checks: list[CheckResult] = []
         try:
+            if step_specs:
+                step_rows, s_checks, s_shots, s_notes = self._run_steps(step_specs)
+                probe_rows.extend(step_rows)
+                probe_checks.extend(s_checks)
+                shots.extend(s_shots)
+                step_notes.extend(s_notes)
+                step_checks.extend(c for c in s_checks if c.id.startswith("step."))
             if seconds > 0:
                 self.sleep(seconds)
             if probe_specs:
-                probe_rows, probe_checks = self._collect_probes(probe_specs)
+                final_rows, final_checks = self._collect_probes(probe_specs)
+                probe_rows.extend(final_rows)
+                probe_checks.extend(final_checks)
             if screenshot:
                 from rbx_mcp_server.services.capture import CaptureService
 
-                shots = CaptureService(self.session).screenshot()
+                shots.extend(CaptureService(self.session).screenshot())
             delta = self.console_since_snapshot()
         finally:
             stopped = False
@@ -105,12 +122,13 @@ class PlaytestService:
         checks, failures = _checks(delta, forbid_errors=forbid_errors, contains=contains, absent=absent)
         checks.extend(probe_checks)
         failures.extend(check.detail for check in probe_checks if not check.passed)
-        judged = forbid_errors or bool(contains) or bool(absent) or bool(probe_specs)
+        judged = forbid_errors or bool(contains) or bool(absent) or bool(probe_specs) or bool(probe_checks) or bool(step_checks)
         passed = (not failures) if judged else None
         notes = [
             "start_stop_play runs a solo playtest. It does not start Team Test or a multi-client session.",
             "Runtime changes disappear when the playtest stops. Edit scripts only after stop.",
         ]
+        notes.extend(step_notes)
         if delta.reset:
             notes.append(
                 "Console snapshot did not match the later log. Checks used the full log from after the playtest."
@@ -198,6 +216,74 @@ class PlaytestService:
             checks.append(CheckResult(f"probe.{probe['id']}", "probe", probe["expression"], ok, detail))
         return rows, checks
 
+    def _run_steps(
+        self, steps: list[dict[str, Any]]
+    ) -> tuple[list[dict], list[CheckResult], list[str], list[str]]:
+        from rbx_mcp_server.services.capture import CaptureService
+        from rbx_mcp_server.services.input_sim import InputService
+        from rbx_mcp_server.services.luau import LuauService
+
+        probe_rows: list[dict] = []
+        checks: list[CheckResult] = []
+        shots: list[str] = []
+        notes: list[str] = []
+        inp = InputService(self.session)
+        luau = LuauService(self.session)
+        cap = CaptureService(self.session)
+
+        for idx, step in enumerate(steps, start=1):
+            action = step["action"]
+            try:
+                if action == "wait":
+                    self.sleep(step["seconds"])
+                    notes.append(f"step {idx}: wait {step['seconds']}s")
+                elif action == "luau":
+                    luau.run(
+                        step["code"],
+                        datamodel=step["datamodel"],
+                        allow_unyielding=step["allow_unyielding"],
+                    )
+                    notes.append(f"step {idx}: luau ({step['datamodel']})")
+                elif action == "walk_to":
+                    inp.walk_to(
+                        instance_path=step.get("instance_path"),
+                        position=step.get("position"),
+                        speed=step["speed"],
+                    )
+                    notes.append(f"step {idx}: walk_to")
+                elif action == "press":
+                    inp.press(
+                        step["key"],
+                        times=step["times"],
+                        target=step.get("instance_path"),
+                    )
+                    notes.append(f"step {idx}: press {step['key']}")
+                elif action == "type_text":
+                    inp.type_text(step["text"], target=step.get("instance_path"))
+                    notes.append(f"step {idx}: type_text")
+                elif action == "click":
+                    inp.click(
+                        instance_path=step.get("instance_path"),
+                        x=step.get("x"),
+                        y=step.get("y"),
+                        button=step["button"],
+                    )
+                    notes.append(f"step {idx}: click")
+                elif action == "screenshot":
+                    shots.extend(cap.screenshot())
+                    notes.append(f"step {idx}: screenshot")
+                elif action == "probe":
+                    rows, p_checks = self._collect_probes([step["probe"]])
+                    probe_rows.extend(rows)
+                    checks.extend(p_checks)
+                    notes.append(f"step {idx}: probe {step['probe']['id']}")
+            except Exception as exc:  # noqa: BLE001 — record step failure and allow clean stop()
+                detail = f"step {idx} ({action}) failed: {exc}"
+                checks.append(CheckResult(f"step.{idx}", "probe", action, False, detail))
+                notes.append(detail)
+                break
+        return probe_rows, checks, shots, notes
+
 
 def _needles(items: list[str] | None, label: str) -> list[str]:
     if not items:
@@ -240,11 +326,11 @@ def _checks(
     return checks, failures
 
 
-def _probe_specs(items: list[dict] | None) -> list[dict]:
+def _probe_specs(items: list[dict] | None, *, reserved_ids: set[str] | None = None) -> list[dict]:
     if not items:
         return []
     cleaned: list[dict] = []
-    seen: set[str] = set()
+    seen: set[str] = set(reserved_ids or ())
     for index, item in enumerate(items, start=1):
         label = f"probes[{index}]"
         if not isinstance(item, dict):
@@ -270,6 +356,102 @@ def _probe_specs(items: list[dict] | None) -> list[dict]:
                 "has_equals": "equals" in item,
             }
         )
+    return cleaned
+
+
+def _step_specs(items: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    if not items:
+        return []
+    from rbx_mcp_server.keys import MOUSE_BUTTONS, require_key
+
+    cleaned: list[dict[str, Any]] = []
+    seen_probe_ids: set[str] = set()
+    valid_actions = {"wait", "luau", "walk_to", "press", "type_text", "click", "screenshot", "probe"}
+    for index, item in enumerate(items, start=1):
+        label = f"steps[{index}]"
+        if not isinstance(item, dict):
+            raise ValueError(f"{label} must be an object")  # noqa: TRY004
+        action = item.get("action")
+        if action not in valid_actions:
+            raise ValueError(f"{label}.action must be one of {sorted(valid_actions)}, got {action!r}")
+        if action == "wait":
+            secs = item.get("seconds")
+            if isinstance(secs, bool) or not isinstance(secs, (int, float)) or secs < 0 or secs > 60:
+                raise ValueError(f"{label}.seconds must be a number between 0 and 60")
+            cleaned.append({"action": "wait", "seconds": float(secs)})
+        elif action == "luau":
+            code = item.get("code")
+            dm = item.get("datamodel", "Server")
+            if not isinstance(code, str) or not code.strip():
+                raise ValueError(f"{label}.code must be a non-empty string")
+            if dm not in ("Server", "Client"):
+                raise ValueError(f"{label}.datamodel must be Server or Client")
+            cleaned.append({
+                "action": "luau",
+                "code": code,
+                "datamodel": dm,
+                "allow_unyielding": bool(item.get("allow_unyielding", False)),
+            })
+        elif action == "walk_to":
+            pos = item.get("position")
+            inst = item.get("instance_path")
+            speed = item.get("speed", 1.0)
+            if pos is None and not inst:
+                raise ValueError(f"{label} requires instance_path or position")
+            if pos is not None and (not isinstance(pos, (list, tuple)) or len(pos) != 3):
+                raise ValueError(f"{label}.position must be [x, y, z]")
+            if isinstance(speed, bool) or not isinstance(speed, (int, float)) or speed < 0.1 or speed > 10:
+                raise ValueError(f"{label}.speed must be between 0.1 and 10")
+            cleaned.append({
+                "action": "walk_to",
+                "instance_path": str(inst) if inst else None,
+                "position": tuple(float(c) for c in pos) if pos is not None else None,
+                "speed": float(speed),
+            })
+        elif action == "press":
+            key = item.get("key")
+            if not isinstance(key, str) or not key:
+                raise ValueError(f"{label}.key must be a non-empty string")
+            require_key(key)
+            times = int(item.get("times", 1))
+            if times < 1:
+                raise ValueError(f"{label}.times must be at least 1")
+            cleaned.append({
+                "action": "press",
+                "key": key,
+                "times": times,
+                "instance_path": str(item["instance_path"]) if item.get("instance_path") else None,
+            })
+        elif action == "type_text":
+            text = item.get("text")
+            if not isinstance(text, str):
+                raise ValueError(f"{label}.text must be a string")
+            cleaned.append({
+                "action": "type_text",
+                "text": text,
+                "instance_path": str(item["instance_path"]) if item.get("instance_path") else None,
+            })
+        elif action == "click":
+            inst = item.get("instance_path")
+            x, y = item.get("x"), item.get("y")
+            button = item.get("button", "left")
+            if button not in MOUSE_BUTTONS:
+                raise ValueError(f"{label}.button must be 'left' or 'right'")
+            if not inst and (x is None or y is None):
+                raise ValueError(f"{label} requires instance_path or both x and y")
+            cleaned.append({
+                "action": "click",
+                "instance_path": str(inst) if inst else None,
+                "x": x,
+                "y": y,
+                "button": button,
+            })
+        elif action == "screenshot":
+            cleaned.append({"action": "screenshot"})
+        elif action == "probe":
+            probe = _probe_specs([item], reserved_ids=seen_probe_ids)[0]
+            seen_probe_ids.add(probe["id"])
+            cleaned.append({"action": "probe", "probe": probe})
     return cleaned
 
 

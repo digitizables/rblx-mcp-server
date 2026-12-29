@@ -126,14 +126,25 @@ class CloudService:
 
     def request_permission_change(
         self,
-        permission: str,
+        permission: str | None = None,
         *,
         allowed: bool = True,
         reason: str,
+        changes: list[dict] | None = None,
+        http_domains: list[str] | None = None,
         experience_id: int | None = None,
     ) -> dict:
-        """Ask the user in Studio to allow or deny one Open Cloud scope."""
-        arguments: dict = {"permission": permission, "allowed": bool(allowed), "reason": reason}
+        """Ask the user in Studio to allow or deny Open Cloud scopes or HTTP domains."""
+        if not permission and not changes and http_domains is None:
+            raise ValueError("Pass permission, changes, or http_domains to request_permission_change.")
+        arguments: dict = {"reason": reason}
+        if permission:
+            arguments["permission"] = permission
+            arguments["allowed"] = bool(allowed)
+        if changes is not None:
+            arguments["changes"] = changes
+        if http_domains is not None:
+            arguments["http_domains"] = http_domains
         if experience_id is not None:
             arguments["experience_id"] = int(experience_id)
         result = self.session.call("request_permission_change", arguments)

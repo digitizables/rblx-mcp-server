@@ -261,6 +261,78 @@ class PlaytestEvidenceTests(unittest.TestCase):
         json.dumps(result["evidence"])
         self.assertEqual(result["instances"], ["Workspace.AgentMarker"])
 
+    def test_playtest_steps_validate_before_start_and_record_evidence(self) -> None:
+        from rbx_mcp_server.context import Context
+        from rbx_mcp_server.results import StudioState, ToolResult
+        from rbx_mcp_server.services.playtest import PlaytestService
+
+        calls: list[tuple[str, dict]] = []
+        playing = {"flag": False}
+
+        class Session:
+            def __init__(self) -> None:
+                self.context = Context()
+                self.studio_id = "s-1"
+
+            def refresh_state(self, *, force: bool = False):
+                if playing["flag"]:
+                    return StudioState(mode="Play", available=("Client", "Server"), focused="Client", playing=True, raw_text="")
+                return StudioState(mode="Edit", available=("Edit",), focused="Edit", playing=False, raw_text="")
+
+            def invalidate_state(self) -> None:
+                return None
+
+            def call(self, name: str, arguments: dict | None = None, **_kw):
+                args = dict(arguments or {})
+                calls.append((name, args))
+                if name == "start_stop_play":
+                    playing["flag"] = bool(args.get("is_start"))
+                    return ToolResult(name=name, text="ok")
+                if name == "get_console_output":
+                    return ToolResult(name=name, text="booted\n" if not playing["flag"] else "booted\nstep ran\n")
+                if name == "execute_luau":
+                    return ToolResult(name=name, text='{"ok":true,"value":42}')
+                if name == "screen_capture":
+                    return ToolResult(name=name, text="ok", image_paths=["mid_shot.png"])
+                return ToolResult(name=name, text="ok")
+
+        svc = PlaytestService(Session(), sleep=lambda _s: None)  # type: ignore[arg-type]
+
+        # Invalid step must fail before start_stop_play is called.
+        with self.assertRaises(ValueError):
+            svc.run(seconds=0, screenshot=False, steps=[{"action": "wait", "seconds": 999}])
+        self.assertEqual(calls, [])
+
+        with self.assertRaises(ValueError):
+            svc.run(
+                seconds=0,
+                screenshot=False,
+                steps=[{"action": "probe", "id": "dup", "expression": "1", "datamodel": "Server"}],
+                probes=[{"id": "dup", "expression": "2", "datamodel": "Server"}],
+            )
+        self.assertEqual(calls, [])
+
+        report = svc.run(
+            seconds=0,
+            screenshot=False,
+            steps=[
+                {"action": "luau", "code": "print('step ran')", "datamodel": "Server"},
+                {"action": "wait", "seconds": 0.5},
+                {"action": "walk_to", "position": [0, 0, 10], "speed": 2},
+                {"action": "press", "key": "E"},
+                {"action": "screenshot"},
+                {"action": "probe", "id": "score", "expression": "42", "datamodel": "Server", "equals": 42},
+            ],
+        )
+        self.assertTrue(report.passed)
+        self.assertEqual(report.screenshots, ["mid_shot.png"])
+        self.assertEqual(report.probes[0]["value"], 42)
+        self.assertTrue(any("step 1: luau" in n for n in report.notes))
+        # Returned evidence still strictly matches evidence.schema.json.
+        schema = json.loads((_ROOT / "docs" / "evidence.schema.json").read_text(encoding="utf-8"))
+        rec = evidence_record(report)
+        self.assertEqual(set(rec), set(schema["properties"]))
+
 
 class VideoParserTests(unittest.TestCase):
     def test_flat_completed_payload(self) -> None:

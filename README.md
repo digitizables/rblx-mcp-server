@@ -19,10 +19,11 @@ It launches Studio's own MCP binary (`mcp.bat` on Windows, `StudioMCP` on macOS)
 
 ## Why RbxMCP over raw Studio MCP?
 
-- **Curated tool surface:** 19 core tools by default instead of dumping ~50 low-level schemas into your context window, with opt-in tool groups (`cloud`, `assets`, `input`, `places`, `plugins`).
-- **Studio undo waypoints:** `apply_instances`, `destroy`, and optional `luau` edits wrap changes in `ChangeHistoryService` recordings so each AI batch is one clean `Ctrl+Z` step.
+- **Curated tool surface:** 20 core tools by default instead of dumping ~50 low-level schemas into your context window, with opt-in tool groups (`cloud`, `assets`, `input`, `places`, `plugins`).
+- **Spatial & UI inspection + auto-framed screenshots:** `scene_query` filters descendants by class/tag/name with 3D bounding boxes and GUI layout telemetry (`AbsolutePosition`, `AbsoluteSize`, `off_screen`), and `screenshot(focus_path=...)` auto-frames any Model or Part.
+- **Studio undo waypoints + nested builds:** `apply_instances` (including nested `children` trees), `destroy`, and optional `luau` edits wrap changes in `ChangeHistoryService` recordings so each AI batch is one clean `Ctrl+Z` step.
 - **Multi-window safe:** `studio_status` works even with 0 or 2+ Studio windows open, and `select_studio` switches between them cleanly.
-- **Playtest evidence + probes:** `playtest` plays for N seconds, runs Server/Client Luau probes before stop deletes the runtime copies, captures screenshots as images, anchors scrolled Output logs, and returns an `rbx-mcp-server.evidence/1` JSON record.
+- **Playtest evidence, steps + probes:** `playtest` plays, runs ordered runtime `steps` (`luau`, `walk_to`, `press`, `type_text`, `click`, `wait`, `screenshot`, `probe`), runs Server/Client Luau probes before stop deletes the runtime copies, captures screenshots as images, anchors scrolled Output logs, and returns an `rbx-mcp-server.evidence/1` JSON record.
 - **Fast incremental Rojo sync:** `rojo_sync` diffs script sources in bulk, skips unchanged scripts without per-script RPCs, refuses to fight an active `rojo serve`, and supports `dry_run` and `prune`.
 - **Up-to-date Roblox API guidance:** `roblox_guidance` unifies `get_best_practices`, `list_roblox_skills`/`get_roblox_skill` (with legacy aliases for older Studio builds), docs search/read, and `latest-features.json`.
 - **Modern MCP protocol:** Supports `2025-11-25` (plus `2025-06-18`, `2025-03-26`, `2024-11-05`), full tool `annotations`, `structuredContent`, `notifications/progress`, MCP Resources, and Prompts.
@@ -98,17 +99,17 @@ Enable optional tool groups with `--tools` (or `RBXMCP_TOOLS`):
 }
 ```
 
-### Core tools (19)
+### Core tools (20)
 
 | Tool | Purpose |
 | --- | --- |
 | `studio_status`, `select_studio` | List open Studio windows, play mode, tool coverage, and switch active window |
-| `tree`, `inspect` | Read the instance tree (or `overview=true` for all focus services) and inspect properties |
-| `script_read`, `script_search` | Read scripts; fuzzy name find or source grep (with Luau pattern escaping) |
-| `script_write`, `script_replace` | Write scripts (with optional `run_context`) or apply single/atomic multi-hunk patches; stops a running playtest first |
-| `apply_instances`, `destroy` | Undo-wrapped, yielding instance creation/updates (properties, attributes, tags) and safe delete |
-| `luau` | Run Luau with main-thread yield-risk protection and optional `undo_name` |
-| `playtest`, `play`, `console`, `screenshot` | Playtest with probes & evidence JSON, manual play toggle, anchored Output delta, viewport capture |
+| `tree`, `inspect`, `scene_query` | Read the instance tree (`overview=true` for focus services), inspect properties, or query descendants with 3D spatial bounds & GUI layout telemetry |
+| `script_read`, `script_search` | Read scripts (line-numbered by default); fuzzy name find or source grep (with Luau pattern escaping) |
+| `script_write`, `script_replace` | Write scripts (`run_context`) or apply single/atomic multi-hunk patches with compact unified diffs; stops a running playtest first |
+| `apply_instances`, `destroy` | Undo-wrapped, yielding instance creation/updates (properties, attributes, tags, nested `children`) and safe delete |
+| `luau` | Run Luau with main-thread yield-risk protection, optional `return_json`, `timeout` (up to 900s), and optional `undo_name` |
+| `playtest`, `play`, `console`, `screenshot` | Playtest with interactive `steps`, probes & evidence JSON, manual play toggle, anchored Output delta, auto-framed `focus_path` or raw viewport capture |
 | `roblox_guidance` | `best_practices`, `list_skills`, `get_skill`, `docs_search`, `docs_read`, `latest_features` |
 | `rojo_sync` | Incremental Rojo script sync (`project_file`, `dry_run`, `prune`, `force`) |
 | `studio_call` | Raw escape hatch for any advertised Studio MCP tool |
@@ -116,7 +117,7 @@ Enable optional tool groups with `--tools` (or `RBXMCP_TOOLS`):
 
 ### Optional tool groups
 
-- **`cloud`**: `open_cloud` (`invoke` with optional `body_encoding="multipart"` and `files`, `get_permissions`, `request_permission_change`, with high-risk scope/DELETE/publish guard and WAF 403 handling)
+- **`cloud`**: `open_cloud` (`invoke` with optional `body_encoding="multipart"` and `files`, `get_permissions`, `request_permission_change` with single/batch `changes` and `http_domains`, with high-risk scope/DELETE/publish guard and WAF 403 handling)
 - **`assets`**: `asset_search` (live `priceFilter`/`minPriceCents`/`maxPriceCents`/group/tag/facet filters), `asset_insert`, `asset_generate` (`material`, `mesh`, `procedural_model`, `texture`, `scene`, `avatar` async with `wait_job` polling, plus `animation` and `animation_from_video` in Edit mode)
 - **`input`**: `input_sim` (`press`, `type_text`, `click`, `move_to`, `scroll`, `walk_to`, `list_plugin_guis`, `capture_plugin_gui` — supports `plugin_gui_id` in Edit or Play mode)
 - **`places`**: `place_manage` (`list`, `open`, `close`, `save`, `launch_headless` — `close`, `save`, and `launch_headless` require `confirm=true`)

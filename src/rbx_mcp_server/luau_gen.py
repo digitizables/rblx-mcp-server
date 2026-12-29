@@ -560,6 +560,17 @@ return HttpService:JSONEncode({{ ok = true, paths = made }})
     return wrap_undo_recording(body, undo_name)
 
 
+_CAMERA_ANGLES: dict[str, tuple[float, float, float]] = {
+    "isometric": (1.0, 0.7, 1.0),
+    "front": (0.0, 0.15, -1.0),
+    "back": (0.0, 0.15, 1.0),
+    "left": (-1.0, 0.15, 0.0),
+    "right": (1.0, 0.15, 0.0),
+    "top": (0.0, 1.0, 0.01),
+}
+_STATEMENT_HEAD = re.compile(r"^\s*(?:local|for|while|repeat|if|do|return|function)\b")
+
+
 def json_query(expression: str) -> str:
     """Wrap a Luau expression so the tool result is JSON text."""
     if "\n" in expression:
@@ -574,6 +585,239 @@ if not ok then
     return HttpService:JSONEncode({{ ok = false, error = tostring(value) }})
 end
 return HttpService:JSONEncode({{ ok = true, value = encode(value, 0) }})
+""".strip()
+
+
+def json_exec(code: str) -> str:
+    """Run a Luau expression or block and JSON-encode the returned value(s)."""
+    stripped = code.strip()
+    if not stripped:
+        raise EditError("code must not be empty")
+    if "\n" not in stripped and ";" not in stripped and not _STATEMENT_HEAD.match(stripped):
+        return json_query(stripped)
+    return f"""
+{_HELPERS}
+local function __run()
+{code}
+end
+local __packed = table.pack(xpcall(__run, debug.traceback))
+if not __packed[1] then
+    return HttpService:JSONEncode({{ ok = false, error = tostring(__packed[2]) }})
+end
+if __packed.n <= 1 then
+    return HttpService:JSONEncode({{ ok = true, value = nil }})
+elseif __packed.n == 2 then
+    return HttpService:JSONEncode({{ ok = true, value = encode(__packed[2], 0) }})
+end
+local __values = {{}}
+for i = 2, __packed.n do
+    table.insert(__values, encode(__packed[i], 0))
+end
+return HttpService:JSONEncode({{ ok = true, values = __values }})
+""".strip()
+
+
+def focus_camera_query(target: str, *, angle: str = "isometric", distance_scale: float = 1.6) -> str:
+    """Build Luau that computes camera position and look_at to frame an instance."""
+    if not target:
+        raise EditError("focus_path must not be empty")
+    if angle not in _CAMERA_ANGLES:
+        raise EditError(f"angle must be one of {sorted(_CAMERA_ANGLES)}, got {angle!r}")
+    scale = _finite(distance_scale)
+    if scale <= 0:
+        raise EditError("distance_scale must be positive")
+    dx, dy, dz = _CAMERA_ANGLES[angle]
+    return f"""
+{_HELPERS}
+local inst = resolve({luau_string(target)})
+if inst == nil then
+    return HttpService:JSONEncode({{ ok = false, error = "instance not found: " .. {luau_string(target)} }})
+end
+local center, size
+if inst:IsA("Model") then
+    local cf, sz = inst:GetBoundingBox()
+    center, size = cf.Position, sz
+elseif inst:IsA("BasePart") then
+    center, size = inst.Position, inst.Size
+else
+    local minX, minY, minZ = math.huge, math.huge, math.huge
+    local maxX, maxY, maxZ = -math.huge, -math.huge, -math.huge
+    local count = 0
+    for _, desc in ipairs(inst:GetDescendants()) do
+        if desc:IsA("BasePart") then
+            count += 1
+            local p = desc.Position
+            local half = desc.Size * 0.5
+            minX = math.min(minX, p.X - half.X)
+            minY = math.min(minY, p.Y - half.Y)
+            minZ = math.min(minZ, p.Z - half.Z)
+            maxX = math.max(maxX, p.X + half.X)
+            maxY = math.max(maxY, p.Y + half.Y)
+            maxZ = math.max(maxZ, p.Z + half.Z)
+        end
+    end
+    if count == 0 then
+        return HttpService:JSONEncode({{ ok = false, error = "no BasePart or Model bounds under " .. inst:GetFullName() }})
+    end
+    local lo = Vector3.new(minX, minY, minZ)
+    local hi = Vector3.new(maxX, maxY, maxZ)
+    center = (lo + hi) * 0.5
+    size = hi - lo
+end
+local extent = math.max(size.X, size.Y, size.Z, 2)
+local dist = math.max(extent * {scale}, 4)
+local dir = Vector3.new({dx}, {dy}, {dz}).Unit
+local pos = center + dir * dist
+return HttpService:JSONEncode({{
+    ok = true,
+    path = inst:GetFullName(),
+    className = inst.ClassName,
+    position = {{ pos.X, pos.Y, pos.Z }},
+    look_at = {{ center.X, center.Y, center.Z }},
+    center = {{ center.X, center.Y, center.Z }},
+    size = {{ size.X, size.Y, size.Z }},
+}})
+""".strip()
+
+
+def scene_query_program(
+    root: str = "Workspace",
+    *,
+    class_name: str | None = None,
+    tag: str | None = None,
+    name_contains: str | None = None,
+    properties: list[str] | None = None,
+    include_spatial: bool = True,
+    limit: int = 50,
+) -> str:
+    """Build Luau that filters descendants under ``root`` and returns spatial/UI/property telemetry."""
+    if limit < 1 or limit > 200:
+        raise EditError("limit must be from 1 to 200")
+    prop_names = list(properties or [])
+    for name in prop_names:
+        if not _IDENT.match(name):
+            raise EditError(f"Property name {name!r} is not an identifier")
+    if class_name is not None and not _IDENT.match(class_name):
+        raise EditError(f"class_name {class_name!r} is not a Luau identifier")
+    prop_list = ", ".join(luau_string(name) for name in prop_names)
+    cls_lit = luau_string(class_name) if class_name else "nil"
+    tag_lit = luau_string(tag) if tag else "nil"
+    needle_lit = luau_string(name_contains.lower()) if name_contains else "nil"
+    spatial_flag = "true" if include_spatial else "false"
+    return f"""
+{_HELPERS}
+local function round3(n)
+    return math.floor(n * 1000 + 0.5) / 1000
+end
+local function vec3_arr(v)
+    return {{ round3(v.X), round3(v.Y), round3(v.Z) }}
+end
+local root = resolve({luau_string(root)})
+if root == nil then
+    return HttpService:JSONEncode({{ ok = false, error = "root not found: " .. {luau_string(root)} }})
+end
+local classFilter = {cls_lit}
+local tagFilter = {tag_lit}
+local nameNeedle = {needle_lit}
+local propNames = {{ {prop_list} }}
+local includeSpatial = {spatial_flag}
+local limit = {int(limit)}
+local items = {{}}
+local matched = 0
+local truncated = false
+for _, desc in ipairs(root:GetDescendants()) do
+    local okClass = classFilter == nil or desc:IsA(classFilter)
+    local okTag = okClass and (tagFilter == nil or desc:HasTag(tagFilter))
+    local okName = okTag and (nameNeedle == nil or string.find(string.lower(desc.Name), nameNeedle, 1, true) ~= nil)
+    if okName then
+        matched += 1
+        if #items < limit then
+            local row = {{
+                path = desc:GetFullName(),
+                name = desc.Name,
+                className = desc.ClassName,
+            }}
+            local tags = desc:GetTags()
+            if #tags > 0 then
+                row.tags = tags
+            end
+            local attrs = desc:GetAttributes()
+            if next(attrs) ~= nil then
+                row.attributes = encode(attrs, 0)
+            end
+            if includeSpatial then
+                if desc:IsA("BasePart") then
+                    row.spatial = {{
+                        position = vec3_arr(desc.Position),
+                        size = vec3_arr(desc.Size),
+                        anchored = desc.Anchored,
+                        can_collide = desc.CanCollide,
+                    }}
+                elseif desc:IsA("Model") then
+                    local okBox, cf, sz = pcall(function()
+                        return desc:GetBoundingBox()
+                    end)
+                    if okBox and cf and sz then
+                        row.spatial = {{
+                            position = vec3_arr(cf.Position),
+                            size = vec3_arr(sz),
+                        }}
+                    end
+                elseif desc:IsA("GuiObject") then
+                    local ap = desc.AbsolutePosition
+                    local as = desc.AbsoluteSize
+                    local guiInfo = {{
+                        abs_position = {{ round3(ap.X), round3(ap.Y) }},
+                        abs_size = {{ round3(as.X), round3(as.Y) }},
+                        visible = desc.Visible,
+                        z_index = desc.ZIndex,
+                        zero_size = (as.X <= 0 or as.Y <= 0),
+                    }}
+                    local screenGui = desc:FindFirstAncestorWhichIsA("ScreenGui")
+                    if screenGui ~= nil then
+                        local vp = screenGui.AbsoluteSize
+                        if vp.X > 0 and vp.Y > 0 then
+                            guiInfo.off_screen = (ap.X + as.X <= 0 or ap.Y + as.Y <= 0 or ap.X >= vp.X or ap.Y >= vp.Y)
+                        end
+                    end
+                    if desc:IsA("TextLabel") or desc:IsA("TextButton") or desc:IsA("TextBox") then
+                        local txt = desc.Text
+                        if #txt > 120 then
+                            txt = string.sub(txt, 1, 120) .. "…"
+                        end
+                        guiInfo.text = txt
+                    end
+                    row.gui = guiInfo
+                end
+            end
+            if #propNames > 0 then
+                local props = {{}}
+                for _, propName in ipairs(propNames) do
+                    local okProp, val = pcall(function()
+                        return desc[propName]
+                    end)
+                    if okProp then
+                        props[propName] = encode(val, 0)
+                    else
+                        props[propName] = {{ type = "error", message = tostring(val) }}
+                    end
+                end
+                row.properties = props
+            end
+            table.insert(items, row)
+        else
+            truncated = true
+        end
+    end
+end
+return HttpService:JSONEncode({{
+    ok = true,
+    root = root:GetFullName(),
+    matched = matched,
+    returned = #items,
+    truncated = truncated,
+    items = items,
+}})
 """.strip()
 
 

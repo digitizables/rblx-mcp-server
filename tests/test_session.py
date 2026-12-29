@@ -641,6 +641,115 @@ class ServiceEnhancementTests(unittest.TestCase):
         self.assertEqual(future_global.datamodels, ())
         self.assertFalse(future_global.requires_studio_id)
 
+    def test_nested_apply_scene_query_focus_screenshot_luau_diff_and_permissions(self) -> None:
+        from rbx_mcp_server.errors import EditError
+        from rbx_mcp_server.services.capture import CaptureService
+        from rbx_mcp_server.services.cloud import CloudService
+        from rbx_mcp_server.services.datamodel import DataModelService
+        from rbx_mcp_server.services.luau import LuauService
+        from rbx_mcp_server.services.scripts import ScriptService
+
+        session, client = self._session(mode="Edit")
+
+        def custom_call(name, args, _timeout):
+            client.calls.append((name, dict(args)))
+            if name == "get_studio_state":
+                return ToolResult(name=name, text=_EDIT)
+            if name == "execute_luau":
+                code = args.get("code", "")
+                if "camera_position" in code or "look_at" in code:
+                    return ToolResult(
+                        name=name,
+                        text='{"ok":true,"path":"Workspace.Shop","position":[10,8,10],"look_at":[0,2,0]}',
+                    )
+                if "items" in code and "matched" in code:
+                    return ToolResult(
+                        name=name,
+                        text='{"ok":true,"root":"Workspace","matched":1,"returned":1,"truncated":false,"items":[{"path":"Workspace.Shop","name":"Shop","className":"Model"}]}',
+                    )
+                if "paths" in code or "apply(" in code:
+                    return ToolResult(
+                        name=name,
+                        text='{"ok":true,"paths":["StarterGui.HUD","StarterGui.HUD.Panel","StarterGui.HUD.Panel.Title"]}',
+                    )
+                return ToolResult(name=name, text='{"ok":true,"value":{"count":3}}')
+            if name == "script_read":
+                return ToolResult(name=name, text="1→local a = 1\n2→local b = 2\n")
+            return ToolResult(name=name, text='{"ok":true}')
+
+        client.call_tool_raw = custom_call  # type: ignore[method-assign]
+
+        # 1) Nested apply_instances flattens parent-first.
+        dm = DataModelService(session)
+        paths = dm.apply([
+            {
+                "parent": "StarterGui",
+                "name": "HUD",
+                "class_name": "ScreenGui",
+                "children": [
+                    {
+                        "name": "Panel",
+                        "class_name": "Frame",
+                        "children": [{"name": "Title", "class_name": "TextLabel"}],
+                    }
+                ],
+            }
+        ])
+        self.assertEqual(paths, ["StarterGui.HUD", "StarterGui.HUD.Panel", "StarterGui.HUD.Panel.Title"])
+        apply_code = client.calls[-1][1]["code"]
+        self.assertLess(apply_code.index("HUD"), apply_code.index("StarterGui.HUD.Panel"))
+
+        # 2) scene_query passes filters and returns structured dict.
+        queried = dm.query_scene("Workspace", class_name="Model", tag="ShopTag", name_contains="sh", properties=["PrimaryPart"], limit=25)
+        self.assertEqual(queried["matched"], 1)
+        q_code = client.calls[-1][1]["code"]
+        self.assertIn("IsA", q_code)
+        self.assertIn("ShopTag", q_code)
+        self.assertIn("PrimaryPart", q_code)
+
+        # 3) focus_path screenshot computes camera_position and look_at_position.
+        cap = CaptureService(session)
+        cap.screenshot(focus_path="game.Workspace.Shop", angle="front", distance_scale=2.0)
+        sc_name, sc_args = client.calls[-1]
+        self.assertEqual(sc_name, "screen_capture")
+        self.assertEqual(sc_args["camera_position"], [10.0, 8.0, 10.0])
+        self.assertEqual(sc_args["look_at_position"], [0.0, 2.0, 0.0])
+        with self.assertRaises(EditError):
+            cap.screenshot(focus_path="Workspace.Shop", position=(0, 5, 10), look_at=(0, 0, 0))
+
+        # 4) LuauService forwards timeout and run_structured handles multi-line blocks.
+        luau = LuauService(session)
+        luau.run("print(1)", timeout=450)
+        self.assertEqual(client.calls[-1][1]["timeout"], 450)
+        with self.assertRaises(EditError):
+            luau.run("print(1)", timeout=1200)
+        structured = luau.run_structured("local x = 3\nreturn { count = x }")
+        self.assertEqual(structured, {"value": {"count": 3}})
+
+        # 5) ScriptService populates compact unified diff on write and multi_replace.
+        scripts = ScriptService(session)
+        w_res = scripts.write("game.ServerScriptService.Main", "local a = 1\nlocal b = 99\n")
+        self.assertIn("-local b = 2", w_res.diff)
+        self.assertIn("+local b = 99", w_res.diff)
+        r_res = scripts.replace("game.ServerScriptService.Main", "local a = 1", "local a = 42")
+        self.assertIn("-local a = 1", r_res.diff)
+        self.assertIn("+local a = 42", r_res.diff)
+        doc = scripts.read("game.ServerScriptService.Main")
+        self.assertEqual(doc.numbered_source(start=10), "10→local a = 1\n11→local b = 2")
+
+        # 6) CloudService.request_permission_change supports changes & http_domains.
+        cloud = CloudService(session)
+        cloud.request_permission_change(
+            reason="Allow API and datastore read",
+            changes=[{"permission": "open-cloud:universe-datastores.objects:read", "allowed": True}],
+            http_domains=["api.example.com"],
+        )
+        perm_args = client.calls[-1][1]
+        self.assertEqual(perm_args["http_domains"], ["api.example.com"])
+        self.assertEqual(len(perm_args["changes"]), 1)
+        with self.assertRaises(ValueError):
+            cloud.request_permission_change(reason="nothing specified")
+
 
 if __name__ == "__main__":
     unittest.main()

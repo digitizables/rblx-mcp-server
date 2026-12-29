@@ -5,7 +5,13 @@ from __future__ import annotations
 from typing import Any
 
 from rbx_mcp_server.errors import EditError, ToolFailed
-from rbx_mcp_server.luau_gen import apply_chunk, chunked, destroy_instance, property_reader
+from rbx_mcp_server.luau_gen import (
+    apply_chunk,
+    chunked,
+    destroy_instance,
+    property_reader,
+    scene_query_program,
+)
 from rbx_mcp_server.parsers import parse_inspect, parse_tree
 from rbx_mcp_server.paths import tree_path
 from rbx_mcp_server.results import InspectResult, TreeNode, TreePage
@@ -132,6 +138,36 @@ class DataModelService:
         properties = payload.get("properties")
         return properties if isinstance(properties, dict) else {}
 
+    def query_scene(
+        self,
+        root: str = "Workspace",
+        *,
+        class_name: str | None = None,
+        tag: str | None = None,
+        name_contains: str | None = None,
+        properties: list[str] | None = None,
+        include_spatial: bool = True,
+        limit: int = 50,
+        datamodel: str | None = None,
+    ) -> dict[str, Any]:
+        """Query descendants under ``root`` with spatial/UI layout telemetry."""
+        chosen = datamodel or self._default_datamodel()
+        target = tree_path(root) or "game"
+        code = scene_query_program(
+            target,
+            class_name=class_name,
+            tag=tag,
+            name_contains=name_contains,
+            properties=properties,
+            include_spatial=include_spatial,
+            limit=limit,
+        )
+        payload = LuauService(self.session).run_json(code, datamodel=chosen, allow_unyielding=True)
+        if not isinstance(payload, dict) or payload.get("ok") is False:
+            detail = payload.get("error") if isinstance(payload, dict) else payload
+            raise ToolFailed("execute_luau", str(detail))
+        return payload
+
     def apply(
         self,
         specs: list[dict[str, Any]],
@@ -143,15 +179,17 @@ class DataModelService:
         """Create or update instances. New instances are parented one at a time, then the chunk waits.
 
         Each spec needs ``parent``, ``name``, and ``class_name``. ``properties``,
-        ``attributes``, and ``tags`` are optional. Refuses ``Source``; use the scripts service.
+        ``attributes``, ``tags``, and nested ``children`` are optional. Refuses
+        ``Source``; use the scripts service.
         """
         if chunk_size < 1 or chunk_size > 200:
             raise EditError("chunk_size must be from 1 to 200. Smaller chunks keep Studio responsive.")
+        flat_specs = _flatten_specs(specs)
         target_dm = datamodel or "Edit"
         recording = undo_name if target_dm == "Edit" else None
         rpc_batch_size = max(chunk_size, 200)
         made: list[str] = []
-        for batch in chunked(specs, rpc_batch_size):
+        for batch in chunked(flat_specs, rpc_batch_size):
             normalized = []
             for spec in batch:
                 item = dict(spec)
@@ -191,3 +229,26 @@ class DataModelService:
         if state.playing:
             return "Server"
         return "Edit"
+
+
+def _flatten_specs(specs: list[dict[str, Any]], *, inherited_parent: str | None = None) -> list[dict[str, Any]]:
+    """Expand optional nested ``children`` into parent-first flat specs."""
+    out: list[dict[str, Any]] = []
+    for raw in specs:
+        if not isinstance(raw, dict):
+            raise EditError("Each instance spec must be an object.")
+        item = dict(raw)
+        children = item.pop("children", None)
+        if not item.get("parent") and inherited_parent:
+            item["parent"] = inherited_parent
+        out.append(item)
+        if children is not None:
+            if not isinstance(children, list):
+                raise EditError("Instance spec 'children' must be an array of child specs.")
+            parent = tree_path(str(item.get("parent") or ""))
+            name = str(item.get("name") or "")
+            if not parent or not name:
+                raise EditError("Parent spec with 'children' needs parent and name.")
+            child_parent = f"{parent}.{name}"
+            out.extend(_flatten_specs(children, inherited_parent=child_parent))
+    return out
