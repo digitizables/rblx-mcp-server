@@ -42,15 +42,15 @@ It launches Studio's own MCP binary (`mcp.bat` on Windows, `StudioMCP` on macOS)
 git clone https://github.com/digitizables/rbx-mcp-server.git
 cd rbx-mcp-server
 python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install -e .
+.\.venv\Scripts\Activate.ps1   # macOS/Linux: source .venv/bin/activate
+python -m pip install -e . -e plugins/host
 rbx-mcp-server doctor
 ```
 
 Without installing, from the repository root:
 
 ```powershell
-$env:PYTHONPATH = "src"
+$env:PYTHONPATH = "src;plugins/host/src"   # macOS/Linux: PYTHONPATH=src:plugins/host/src
 python -m rbx_mcp_server doctor
 ```
 
@@ -86,7 +86,7 @@ Any host using JSON config:
 }
 ```
 
-Enable optional tool groups with `--tools` (or `RBXMCP_TOOLS`):
+Enable optional tool groups with `--tools` (`--tools all` enables every group, or pass `RBXMCP_TOOLS`):
 
 ```json
 {
@@ -169,7 +169,7 @@ with RobloxStudio.connect(name_contains="Place1") as agent:
     print(result["evidence"]["schema"], result["evidence"]["passed"])
 ```
 
-Runnable copies are in `examples/`. Examples `03`, `04`, and `05` refuse to run until `RBXMCP_CONFIRM=1` (or `ROBLOX_STUDIO_CONFIRM=1`) is set.
+Runnable copies are in `examples/`. Examples `03`, `04`, and `05` refuse to run until `RBXMCP_CONFIRM=1` (or `ROBLOX_STUDIO_CONFIRM=1`) is set. `RobloxStudio.connect()` defaults to `wait_seconds=8.0` so cold launches wait for Studio's ~3.5s IPC attach before raising `NoStudioError`.
 
 ## Errors and retries
 
@@ -182,12 +182,12 @@ Key exceptions: `NoStudioError`, `AmbiguousStudioError`, `ModeError`, `ToolUnava
 
 ## Plugins
 
-`plugins/host` provides plugin discovery, config, and the `roblox-plugins` CLI. Plugins register via the `rbx_mcp_server.plugins` entry point group (legacy `roblox_studio.plugins` is also scanned) or a `plugins/*/plugin.json` folder. See [docs/plugins.md](docs/plugins.md) and [plugins/host/README.md](plugins/host/README.md).
+`plugins/host` provides plugin discovery, config, and the `roblox-plugins` CLI. Plugins register via the `rbx_mcp_server.plugins` entry point group (legacy `roblox_studio.plugins` is also scanned) or a `plugins/*/plugin.json` folder. See [docs/plugins.md](docs/plugins.md), [plugins/host/README.md](plugins/host/README.md), and [RbxLoom](https://github.com/digitizables/rbx-loom) for a companion verification plugin.
 
 ## Tests
 
 ```powershell
-$env:PYTHONPATH = "src;plugins/host/src"
+$env:PYTHONPATH = "src;plugins/host/src"   # macOS/Linux: PYTHONPATH=src:plugins/host/src
 python -m unittest discover -s tests -v
 ```
 
