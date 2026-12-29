@@ -70,30 +70,39 @@ class Session:
         *,
         place_id: str | None = None,
         name_contains: str | None = None,
+        wait_seconds: float = 0.0,
     ) -> StudioInfo:
-        studios = self.list_studios()
-        if studio_id:
-            match = next((item for item in studios if item.id == studio_id), None)
-            if match is None:
-                raise NoStudioError(f"No connected Studio has id {studio_id}.")
-            self.studio_id = match.id
-            self._state = None
-            return match
-        narrowed = studios
-        if place_id:
-            narrowed = [item for item in narrowed if item.place_id == str(place_id)]
-        if name_contains:
-            needle = name_contains.lower()
-            narrowed = [item for item in narrowed if needle in item.name.lower()]
-        if len(narrowed) == 1:
-            self.studio_id = narrowed[0].id
-            self._state = None
-            return narrowed[0]
-        if not studios:
-            raise NoStudioError(
-                "No Roblox Studio instance is connected. Open a place and enable the built-in MCP server."
-            )
-        raise AmbiguousStudioError([{"id": item.id, "name": item.name} for item in narrowed or studios])
+        deadline = time.monotonic() + max(0.0, wait_seconds)
+        while True:
+            studios = self.list_studios()
+            if studio_id:
+                match = next((item for item in studios if item.id == studio_id), None)
+                if match is not None:
+                    self.studio_id = match.id
+                    self._state = None
+                    return match
+                if time.monotonic() >= deadline:
+                    raise NoStudioError(f"No connected Studio has id {studio_id}.")
+                time.sleep(0.4)
+                continue
+            narrowed = studios
+            if place_id:
+                narrowed = [item for item in narrowed if item.place_id == str(place_id)]
+            if name_contains:
+                needle = name_contains.lower()
+                narrowed = [item for item in narrowed if needle in item.name.lower()]
+            if len(narrowed) == 1:
+                self.studio_id = narrowed[0].id
+                self._state = None
+                return narrowed[0]
+            if not studios:
+                if time.monotonic() >= deadline:
+                    raise NoStudioError(
+                        "No Roblox Studio instance is connected. Open a place and enable the built-in MCP server."
+                    )
+                time.sleep(0.4)
+                continue
+            raise AmbiguousStudioError([{"id": item.id, "name": item.name} for item in narrowed or studios])
 
     def require_studio(self) -> str:
         if self.studio_id:

@@ -53,6 +53,7 @@ class RobloxStudio:
         studio_id: str | None = None,
         name_contains: str | None = None,
         auto_select: bool = True,
+        wait_seconds: float = 8.0,
     ) -> RobloxStudio:
         client = StudioClient.launch(command)
         try:
@@ -63,12 +64,12 @@ class RobloxStudio:
             session.start()
             agent = cls(session)
             if auto_select:
-                agent.select(studio_id=studio_id, name_contains=name_contains)
+                agent.select(studio_id=studio_id, name_contains=name_contains, wait_seconds=wait_seconds)
             else:
                 from rbx_mcp_server.errors import AmbiguousStudioError, NoStudioError
 
                 try:
-                    agent.select(studio_id=studio_id, name_contains=name_contains)
+                    agent.select(studio_id=studio_id, name_contains=name_contains, wait_seconds=0.0)
                 except (NoStudioError, AmbiguousStudioError):
                     pass
         except Exception:
@@ -91,8 +92,14 @@ class RobloxStudio:
         *,
         place_id: str | None = None,
         name_contains: str | None = None,
+        wait_seconds: float = 0.0,
     ) -> StudioInfo:
-        return self.session.select(studio_id, place_id=place_id, name_contains=name_contains)
+        return self.session.select(
+            studio_id,
+            place_id=place_id,
+            name_contains=name_contains,
+            wait_seconds=wait_seconds,
+        )
 
     def studios(self) -> list[StudioInfo]:
         return self.session.list_studios()

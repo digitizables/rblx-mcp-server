@@ -118,11 +118,11 @@ class _StudioList(FakeClient):
 
 
 class ConnectCleanupTests(unittest.TestCase):
-    def _connect(self, client: FakeClient):
+    def _connect(self, client: FakeClient, *, wait_seconds: float = 0.0):
         from rbx_mcp_server.agent import RobloxStudio
 
         with mock.patch("rbx_mcp_server.agent.StudioClient.launch", return_value=client):
-            return RobloxStudio.connect()
+            return RobloxStudio.connect(wait_seconds=wait_seconds)
 
     def test_select_failure_closes_the_client(self) -> None:
         ambiguous = FakeClient()
@@ -151,6 +151,27 @@ class ConnectCleanupTests(unittest.TestCase):
             agent = RobloxStudio.connect(auto_select=False)
         self.assertFalse(client.closed)
         self.assertIsNone(agent.session.studio_id)
+        agent.close()
+
+    def test_connect_waits_for_delayed_studio_ipc(self) -> None:
+        responses = iter([
+            '{"studios":[]}',
+            '{"studios":[]}',
+            '{"studios":[{"id":"one","name":"Place1","mode":"Edit"}]}',
+        ])
+
+        class _DelayedClient(FakeClient):
+            def call_tool_raw(self, name: str, arguments: dict, timeout: float) -> ToolResult:
+                if name == "list_roblox_studios":
+                    self.calls.append((name, dict(arguments)))
+                    return ToolResult(name=name, text=next(responses))
+                return super().call_tool_raw(name, arguments, timeout)
+
+        client = _DelayedClient()
+        with mock.patch("rbx_mcp_server.session.time.sleep"):
+            agent = self._connect(client, wait_seconds=5.0)
+        self.assertEqual(agent.session.studio_id, "one")
+        self.assertEqual(sum(1 for name, _ in client.calls if name == "list_roblox_studios"), 3)
         agent.close()
 
 
