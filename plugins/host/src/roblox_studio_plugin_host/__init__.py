@@ -1,4 +1,4 @@
-"""Discover, configure, and run plugins that sit on rbx-mcp-server.
+"""Discover, configure, and run plugins that sit on rblx-mcp-server.
 
 The core adapter does not import this package. Plugins depend on the host.
 The host depends on the adapter only when a command actually opens Studio.

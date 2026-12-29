@@ -3,14 +3,14 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "rbx-mcp-server"
+name = "rblx-mcp-server"
 version = "0.2.0"
-description = "RbxMCP: an enhanced MCP server and Python toolkit for Roblox Studio."
+description = "RblxMCP: an enhanced MCP server and Python toolkit for Roblox Studio."
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
 authors = [{ name = "Paul Beck" }]
-keywords = ["roblox", "roblox-studio", "mcp", "mcp-server", "luau", "rojo", "rbxmcp"]
+keywords = ["roblox", "roblox-studio", "mcp", "mcp-server", "luau", "rojo", "rblxmcp"]
 classifiers = [
     "License :: OSI Approved :: MIT License",
     "Operating System :: Microsoft :: Windows",
@@ -28,19 +28,19 @@ classifiers = [
 dev = ["ruff>=0.8", "mypy>=1.11"]
 
 [project.urls]
-Homepage = "https://github.com/digitizables/rbx-mcp-server"
-Repository = "https://github.com/digitizables/rbx-mcp-server"
-Documentation = "https://github.com/digitizables/rbx-mcp-server/tree/main/docs"
+Homepage = "https://github.com/digitizables/rblx-mcp-server"
+Repository = "https://github.com/digitizables/rblx-mcp-server"
+Documentation = "https://github.com/digitizables/rblx-mcp-server/tree/main/docs"
 
 [project.scripts]
-rbx-mcp-server = "rbx_mcp_server.__main__:main"
-rbxmcp = "rbx_mcp_server.__main__:main"
+rblx-mcp-server = "rblx_mcp_server.__main__:main"
+rblxmcp = "rblx_mcp_server.__main__:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
 
 [tool.setuptools.package-data]
-rbx_mcp_server = ["py.typed"]
+rblx_mcp_server = ["py.typed"]
 
 [tool.ruff]
 line-length = 110

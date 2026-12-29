@@ -1,6 +1,6 @@
 # Tool catalog
 
-The overlay in `src/rbx_mcp_server/catalog.py` is the source of truth for retry policy and datamodels. `python -m rbx_mcp_server catalog` prints it without connecting. Live `tools/list` can add tools. Those stay callable through `agent.call`.
+The overlay in `src/rblx_mcp_server/catalog.py` is the source of truth for retry policy and datamodels. `python -m rblx_mcp_server catalog` prints it without connecting. Live `tools/list` can add tools. Those stay callable through `agent.call`.
 
 `studio_id` is injected for every tool except `list_roblox_studios`. Datamodel is injected only when the tool accepts one (seeded from the overlay and synced from live `tools/list` schemas) and the play state makes the choice unambiguous.
 
@@ -94,7 +94,7 @@ The overlay in `src/rbx_mcp_server/catalog.py` is the source of truth for retry 
 ## Adding a tool
 
 ```python
-from rbx_mcp_server.catalog import ToolSpec
+from rblx_mcp_server.catalog import ToolSpec
 
 agent.session.registry.add_overlay(ToolSpec(
     name="example_tool",

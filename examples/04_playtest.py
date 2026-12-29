@@ -1,21 +1,21 @@
 """Start a solo playtest, wait, capture Output and one screenshot, then stop.
 
 This changes play mode. It does not edit scripts and it does not save.
-Set RBXMCP_CONFIRM=1 to run it:
+Set RBLXMCP_CONFIRM=1 to run it:
 
-    $env:RBXMCP_CONFIRM = "1"
+    $env:RBLXMCP_CONFIRM = "1"
     python examples/04_playtest.py
 """
 
 import os
 import sys
 
-from rbx_mcp_server import RobloxStudio
+from rblx_mcp_server import RobloxStudio
 
 
 def main() -> None:
-    if os.environ.get("RBXMCP_CONFIRM") != "1" and os.environ.get("ROBLOX_STUDIO_CONFIRM") != "1":
-        print("Refusing to start play. Set RBXMCP_CONFIRM=1. The place was not modified.")
+    if os.environ.get("RBLXMCP_CONFIRM") != "1" and os.environ.get("ROBLOX_STUDIO_CONFIRM") != "1":
+        print("Refusing to start play. Set RBLXMCP_CONFIRM=1. The place was not modified.")
         sys.exit(2)
     with RobloxStudio.connect() as agent:
         report = agent.playtest.run(seconds=3, screenshot=True, stop=True, forbid_errors=False)

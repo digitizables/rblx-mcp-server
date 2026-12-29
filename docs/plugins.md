@@ -1,6 +1,6 @@
 # Plugins
 
-`rbx-mcp-server` does not load plugins directly. `plugins/host` discovers plugins, stores their configuration, and opens Studio only for a confirmed place edit. A plugin depends on `rbx-mcp-server`; `rbx-mcp-server` does not import the host or any plugin (except optionally when the `plugins` MCP tool group is enabled).
+`rblx-mcp-server` does not load plugins directly. `plugins/host` discovers plugins, stores their configuration, and opens Studio only for a confirmed place edit. A plugin depends on `rblx-mcp-server`; `rblx-mcp-server` does not import the host or any plugin (except optionally when the `plugins` MCP tool group is enabled).
 
 Install the host from this repository:
 

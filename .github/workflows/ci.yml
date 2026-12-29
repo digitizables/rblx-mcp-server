@@ -25,10 +25,10 @@ jobs:
       - name: Smoke-test CLI
         shell: bash
         run: |
-          python -m rbx_mcp_server --version
-          python -m rbx_mcp_server catalog > /dev/null
-          python -m rbx_mcp_server steps > /dev/null
-          python -m rbx_mcp_server headless --help > /dev/null
+          python -m rblx_mcp_server --version
+          python -m rblx_mcp_server catalog > /dev/null
+          python -m rblx_mcp_server steps > /dev/null
+          python -m rblx_mcp_server headless --help > /dev/null
 
   lint-and-typecheck:
     runs-on: ubuntu-latest

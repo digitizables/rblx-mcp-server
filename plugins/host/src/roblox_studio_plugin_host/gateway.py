@@ -14,7 +14,7 @@ from roblox_studio_plugin_host.contract import ProgressFn
 class AdapterPort:
     """Wrap one connected ``RobloxStudio`` agent.
 
-    Luau programs and instance batches go through rbx-mcp-server's existing Luau
+    Luau programs and instance batches go through rblx-mcp-server's existing Luau
     and datamodel services, including their chunking and main-thread yield.
     """
 
@@ -56,7 +56,7 @@ def connect_port(
     name_contains: str | None = None,
 ) -> tuple[Any, AdapterPort]:
     """Open the adapter and return ``(agent, port)``. The caller closes the agent."""
-    from rbx_mcp_server import RobloxStudio
+    from rblx_mcp_server import RobloxStudio
 
     agent = RobloxStudio.connect(studio_id=studio_id, name_contains=name_contains)
     return agent, AdapterPort(agent, progress)

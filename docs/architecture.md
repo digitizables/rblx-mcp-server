@@ -14,7 +14,7 @@ RobloxStudio
 
 ## Transport
 
-`default_command()` runs `cmd.exe /c %LOCALAPPDATA%\Roblox\mcp.bat` on Windows (with `CREATE_NO_WINDOW`) and `/Applications/RobloxStudio.app/Contents/MacOS/StudioMCP` on macOS, or honors `RBXMCP_STUDIO_MCP_CMD`. On close on Windows, the client runs `taskkill /F /T` while `cmd.exe` is still alive so child `StudioMCP.exe` processes do not stay behind, then falls back to `terminate()` / `kill()`. `find_studio_binary()`, `headless_command()`, and `launch_headless()` support launching Headless Roblox Studio (`--headless`) on Windows and macOS (or via `RBXMCP_STUDIO_BINARY`).
+`default_command()` runs `cmd.exe /c %LOCALAPPDATA%\Roblox\mcp.bat` on Windows (with `CREATE_NO_WINDOW`) and `/Applications/RobloxStudio.app/Contents/MacOS/StudioMCP` on macOS, or honors `RBLXMCP_STUDIO_MCP_CMD`. On close on Windows, the client runs `taskkill /F /T` while `cmd.exe` is still alive so child `StudioMCP.exe` processes do not stay behind, then falls back to `terminate()` / `kill()`. `find_studio_binary()`, `headless_command()`, and `launch_headless()` support launching Headless Roblox Studio (`--headless`) on Windows and macOS (or via `RBLXMCP_STUDIO_BINARY`).
 
 Frames are one JSON object per line. The decoder also accepts `Content-Length` headers in case a later build adds them. Protocol versions tried, in order: `2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05`. After `initialize`, the client sends `notifications/initialized`. `tools/list` is followed while `nextCursor` is set. A server-initiated request gets JSON-RPC `-32601`. Transport code `-32000` means the pipe dropped and becomes `StudioConnectionError`.
 
@@ -53,7 +53,7 @@ Services are thin. They pick the path dialect, the datamodel, and the chunking, 
 
 - Script bodies are cached up to about 80,000 characters, oldest dropped first.
 - Console output is a full log every time. `console_since_snapshot` diffs against the watermark and then advances it.
-- Image payloads are decoded into `.rbx-mcp-server/artifacts` and removed from the result before it returns to the agent.
+- Image payloads are decoded into `.rblx-mcp-server/artifacts` and removed from the result before it returns to the agent.
 - The journal line redacts `studio_id`, source, and skill bodies. It records the tool name and a short summary. When `Context.journal_path` is set, entries are also appended as JSONL.
 
 `brief()` is what an agent should re-inject. It is not a transcript.

@@ -1,10 +1,10 @@
 # roblox-studio-plugin-host
 
-A small host for packages that drive Roblox Studio through `rbx-mcp-server`. It lists plugins, stores install state and configuration, and runs one command at a time.
+A small host for packages that drive Roblox Studio through `rblx-mcp-server`. It lists plugins, stores install state and configuration, and runs one command at a time.
 
 ## Install
 
-From the repository root, with `rbx-mcp-server` already installed:
+From the repository root, with `rblx-mcp-server` already installed:
 
 ```powershell
 python -m pip install -e plugins/host
@@ -40,7 +40,7 @@ roblox-plugins ui
 
 ## Confirmation
 
-A command edits the open place only when it says so. If the command has an `apply` parameter, Studio opens only when `apply` is true. Otherwise `mutates_place` decides. The host still waits for `--yes`, `RBXMCP_CONFIRM=1`, or `ROBLOX_STUDIO_CONFIRM=1` before it connects.
+A command edits the open place only when it says so. If the command has an `apply` parameter, Studio opens only when `apply` is true. Otherwise `mutates_place` decides. The host still waits for `--yes`, `RBLXMCP_CONFIRM=1`, or `ROBLOX_STUDIO_CONFIRM=1` before it connects.
 
 `apply` is not a config key. A saved config cannot turn the next dry run into a place edit.
 
@@ -52,7 +52,7 @@ A plugin implements two methods.
 
 `invoke(command, params, context)` returns a JSON-friendly dict. `context.gateway` is `None` until a confirmed edit is allowed. `context.progress(stage, fraction, detail)` is how a long command reports work. `context.home` is the plugin state directory. `context.config` is the saved config for this plugin.
 
-The gateway implements `ensure_edit`, `execute` (one Luau program that returns a JSON object), `apply_instances`, and `progress`. `execute` raises when the program's `ok` field is false. The production gateway is `AdapterPort`, which chunks instance applies the way `rbx-mcp-server` does.
+The gateway implements `ensure_edit`, `execute` (one Luau program that returns a JSON object), `apply_instances`, and `progress`. `execute` raises when the program's `ok` field is false. The production gateway is `AdapterPort`, which chunks instance applies the way `rblx-mcp-server` does.
 
 To add a plugin, ship a folder:
 
@@ -61,4 +61,4 @@ plugins/example/plugin.json
 plugins/example/src/example_plugin/plugin.py   # PLUGIN = ...
 ```
 
-`plugin.json` is `{ "schema": 1, "id": "example", "module": "example_plugin.plugin", "attribute": "PLUGIN", "src": "src" }`. A packaged plugin can also publish the entry point group `rbx_mcp_server.plugins` (legacy `roblox_studio.plugins` is also scanned). The host keeps the plugin's `src` directory on `sys.path` after a successful load.
+`plugin.json` is `{ "schema": 1, "id": "example", "module": "example_plugin.plugin", "attribute": "PLUGIN", "src": "src" }`. A packaged plugin can also publish the entry point group `rblx_mcp_server.plugins` (legacy `roblox_studio.plugins` is also scanned). The host keeps the plugin's `src` directory on `sys.path` after a successful load.

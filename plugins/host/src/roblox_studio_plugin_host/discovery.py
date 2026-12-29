@@ -108,7 +108,7 @@ def _from_entry_points() -> list[PluginRecord]:
         return [_broken("entry-points", "", "entry-point", None, f"entry point scan failed: {exc}")]
     records: list[PluginRecord] = []
     seen_ids: set[str] = set()
-    for group_name in ("rbx_mcp_server.plugins", "roblox_studio.plugins"):
+    for group_name in ("rblx_mcp_server.plugins", "roblox_studio.plugins"):
         group = selected.select(group=group_name) if hasattr(selected, "select") else selected.get(group_name, [])
         for entry in group:
             try:

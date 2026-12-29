@@ -5,13 +5,13 @@ import time
 import unittest
 from pathlib import Path
 
-from rbx_mcp_server.catalog import static_tools
-from rbx_mcp_server.evidence import SCHEMA, evidence_record
-from rbx_mcp_server.parsers import parse_video_capture
-from rbx_mcp_server.results import CheckResult, ConsoleDelta, PlaytestReport, ScriptWriteResult, StudioState
-from rbx_mcp_server.services.playtest import PlaytestService
-from rbx_mcp_server.session import Session
-from rbx_mcp_server.workflows import Loop
+from rblx_mcp_server.catalog import static_tools
+from rblx_mcp_server.evidence import SCHEMA, evidence_record
+from rblx_mcp_server.parsers import parse_video_capture
+from rblx_mcp_server.results import CheckResult, ConsoleDelta, PlaytestReport, ScriptWriteResult, StudioState
+from rblx_mcp_server.services.playtest import PlaytestService
+from rblx_mcp_server.session import Session
+from rblx_mcp_server.workflows import Loop
 
 _EDIT = "- Current Studio Mode: Edit\n- Available DataModels: Edit\n- Focused DataModel in the viewport: Edit\n"
 _PLAY = "- Current Studio Mode: Play\n- Available DataModels: Client, Server\n- Focused DataModel in the viewport: Client\n"
@@ -77,7 +77,7 @@ class PlayClient:
 
 
 def ToolResultSafe(name: str, text: str):
-    from rbx_mcp_server.results import ToolResult
+    from rblx_mcp_server.results import ToolResult
 
     return ToolResult(name=name, text=text)
 
@@ -262,9 +262,9 @@ class PlaytestEvidenceTests(unittest.TestCase):
         self.assertEqual(result["instances"], ["Workspace.AgentMarker"])
 
     def test_playtest_steps_validate_before_start_and_record_evidence(self) -> None:
-        from rbx_mcp_server.context import Context
-        from rbx_mcp_server.results import StudioState, ToolResult
-        from rbx_mcp_server.services.playtest import PlaytestService
+        from rblx_mcp_server.context import Context
+        from rblx_mcp_server.results import StudioState, ToolResult
+        from rblx_mcp_server.services.playtest import PlaytestService
 
         calls: list[tuple[str, dict]] = []
         playing = {"flag": False}

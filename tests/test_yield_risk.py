@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import unittest
 
-from rbx_mcp_server.luau_gen import yield_risk
+from rblx_mcp_server.luau_gen import yield_risk
 
 
 class YieldRiskTests(unittest.TestCase):

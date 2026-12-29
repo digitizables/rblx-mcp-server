@@ -11,9 +11,15 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from rbx_mcp_server.errors import AmbiguousOutcome, NoStudioError, StudioConnectionError
-from rbx_mcp_server.mcp_server import TOOLS, Connection, Server, Tool, build_tools
-from rbx_mcp_server.rojo_sync import managed_roots, rojo_serve_project, script_rows, studio_scripts_luau, sync
+from rblx_mcp_server.errors import AmbiguousOutcome, NoStudioError, StudioConnectionError
+from rblx_mcp_server.mcp_server import TOOLS, Connection, Server, Tool, build_tools
+from rblx_mcp_server.rojo_sync import (
+    managed_roots,
+    rojo_serve_project,
+    script_rows,
+    studio_scripts_luau,
+    sync,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -251,7 +257,7 @@ class CallTests(unittest.TestCase):
         }))
         assert reply is not None
         self.assertFalse(reply["result"]["isError"])
-        self.assertEqual(reply["result"]["structuredContent"]["schema"], "rbx-mcp-server.evidence/1")
+        self.assertEqual(reply["result"]["structuredContent"]["schema"], "rblx-mcp-server.evidence/1")
         self.assertGreaterEqual(len(events), 2)
         self.assertEqual(events[0]["method"], "notifications/progress")
         self.assertEqual(events[0]["params"]["progressToken"], "tok-1")
@@ -835,7 +841,7 @@ class RojoSyncTests(unittest.TestCase):
             self.assertEqual(other.warnings, [], "a different project's serve is not this one's writer")
 
     def test_msgpack_reply_from_rojo_7_7(self) -> None:
-        from rbx_mcp_server.rojo_sync import _msgpack_map
+        from rblx_mcp_server.rojo_sync import _msgpack_map
 
         # The head of a real /api/rojo reply from rojo 7.7.1, re-counted as a 4-entry map.
         body = (b"\x84\xa9sessionId\xd9$28ca1d03-b6ec-4029-acc4-ad6918500c64\xadserverVersion\xa57.7.1"
@@ -906,7 +912,7 @@ class StdioTests(unittest.TestCase):
             _request("ping", None, 3),
         ]) + "\n"
         completed = subprocess.run(
-            [sys.executable, "-m", "rbx_mcp_server", "mcp"],
+            [sys.executable, "-m", "rblx_mcp_server", "mcp"],
             input=frames,
             capture_output=True,
             text=True,
@@ -917,7 +923,7 @@ class StdioTests(unittest.TestCase):
         )
         lines = [json.loads(line) for line in completed.stdout.splitlines() if line.strip()]
         self.assertEqual([line["id"] for line in lines], [1, 2, 3], completed.stderr)
-        self.assertEqual(lines[0]["result"]["serverInfo"]["name"], "rbx-mcp-server")
+        self.assertEqual(lines[0]["result"]["serverInfo"]["name"], "rblx-mcp-server")
         self.assertGreaterEqual(len(lines[1]["result"]["tools"]), 10)
         self.assertEqual(lines[2]["result"], {})
 

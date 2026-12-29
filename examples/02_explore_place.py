@@ -3,7 +3,7 @@
     python examples/02_explore_place.py
 """
 
-from rbx_mcp_server import RobloxStudio
+from rblx_mcp_server import RobloxStudio
 
 
 def main() -> None:

@@ -1,6 +1,6 @@
 # Limitations and best practices
 
-Observed against Studio MCP (initial probe `2026-11-23`, refreshed against live schemas `2026-12-26`) and the docs listed in `sources.md`. Re-check with `python -m rbx_mcp_server doctor --strict` after a Studio update. The live tool list wins.
+Observed against Studio MCP (initial probe `2026-11-23`, refreshed against live schemas `2026-12-26`) and the docs listed in `sources.md`. Re-check with `python -m rblx_mcp_server doctor --strict` after a Studio update. The live tool list wins.
 
 ## Docs versus live builds
 
@@ -44,7 +44,7 @@ Observed against Studio MCP (initial probe `2026-11-23`, refreshed against live 
 
 ## Headless Studio (Early Access)
 
-- Roblox Studio supports `--headless` mode (`-placeId <id>` or `-localPlaceFile <path>`) via `rbx-mcp-server headless`, `place_manage` (`action="launch_headless"`), or `transport.launch_headless()`.
+- Roblox Studio supports `--headless` mode (`-placeId <id>` or `-localPlaceFile <path>`) via `rblx-mcp-server headless`, `place_manage` (`action="launch_headless"`), or `transport.launch_headless()`.
 - Headless mode skips rendering the full Studio UI, lowering CPU/memory for parallel AI workflows.
 - Headless screenshot captures can differ slightly in lighting, bloom, ambient occlusion, or anti-aliasing compared to full-UI Studio.
 

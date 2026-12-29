@@ -1,9 +1,9 @@
 # Playtest evidence
 
-`evidence_record` turns a `PlaytestReport` into JSON. The field list is [`evidence.schema.json`](evidence.schema.json). Schema id: `rbx-mcp-server.evidence/1`.
+`evidence_record` turns a `PlaytestReport` into JSON. The field list is [`evidence.schema.json`](evidence.schema.json). Schema id: `rblx-mcp-server.evidence/1`.
 
 ```python
-from rbx_mcp_server.evidence import evidence_record
+from rblx_mcp_server.evidence import evidence_record
 
 report = agent.playtest.run(
     seconds=3,

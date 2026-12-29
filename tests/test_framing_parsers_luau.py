@@ -3,10 +3,10 @@ from __future__ import annotations
 import json
 import unittest
 
-from rbx_mcp_server.errors import EditError, HighRiskRefused, UnyieldingLuau
-from rbx_mcp_server.framing import FrameDecoder, encode_message
-from rbx_mcp_server.luau_gen import apply_chunk, luau_literal, luau_string, yield_risk
-from rbx_mcp_server.parsers import (
+from rblx_mcp_server.errors import EditError, HighRiskRefused, UnyieldingLuau
+from rblx_mcp_server.framing import FrameDecoder, encode_message
+from rblx_mcp_server.luau_gen import apply_chunk, luau_literal, luau_string, yield_risk
+from rblx_mcp_server.parsers import (
     console_delta,
     parse_inspect,
     parse_script_read,
@@ -14,9 +14,9 @@ from rbx_mcp_server.parsers import (
     parse_studios,
     parse_tree,
 )
-from rbx_mcp_server.paths import recommend_script_class, script_tool_path, tree_path
-from rbx_mcp_server.services.cloud import assess_cloud_call
-from rbx_mcp_server.services.scripts import escape_luau_pattern
+from rblx_mcp_server.paths import recommend_script_class, script_tool_path, tree_path
+from rblx_mcp_server.services.cloud import assess_cloud_call
+from rblx_mcp_server.services.scripts import escape_luau_pattern
 
 
 class FramingTests(unittest.TestCase):
@@ -173,7 +173,7 @@ class LuauTests(unittest.TestCase):
         self.assertIsNotNone(yield_risk("for i = 1, 100 do Instance.new('Part') end"))
         self.assertIsNone(yield_risk("for i = 1, 10 do Instance.new('Part') end\ntask.wait()"))
         with self.assertRaises(UnyieldingLuau):
-            from rbx_mcp_server.services.luau import LuauService
+            from rblx_mcp_server.services.luau import LuauService
 
             class Dummy:
                 pass
@@ -208,8 +208,8 @@ class LuauTests(unittest.TestCase):
         }))
 
     def test_apply_chunk_tags_undo_and_destroy_service_guard(self) -> None:
-        from rbx_mcp_server.luau_gen import destroy_instance
-        from rbx_mcp_server.services.datamodel import DataModelService
+        from rblx_mcp_server.luau_gen import destroy_instance
+        from rblx_mcp_server.services.datamodel import DataModelService
 
         code = apply_chunk(
             [{"parent": "Workspace", "name": "Tagged", "class_name": "Part", "tags": ["Loot", "Spawn"]}],
@@ -230,8 +230,8 @@ class LuauTests(unittest.TestCase):
                 dm.destroy(service_name)
 
     def test_wrap_undo_multi_return_encode_types_and_single_undo_batch(self) -> None:
-        from rbx_mcp_server.luau_gen import _HELPERS, wrap_undo_recording
-        from rbx_mcp_server.services.datamodel import DataModelService
+        from rblx_mcp_server.luau_gen import _HELPERS, wrap_undo_recording
+        from rblx_mcp_server.services.datamodel import DataModelService
 
         wrapped = wrap_undo_recording("return 1, 2, 3", "Multi")
         self.assertIn("table.pack", wrapped)
@@ -246,7 +246,7 @@ class LuauTests(unittest.TestCase):
         class FakeSession:
             def call(self, name, args, **kwargs):
                 calls.append(args["code"])
-                from rbx_mcp_server.results import ToolResult
+                from rblx_mcp_server.results import ToolResult
 
                 return ToolResult(name=name, text='{"ok": true, "paths": []}')
 

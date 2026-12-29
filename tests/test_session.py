@@ -4,8 +4,8 @@ import time
 import unittest
 from unittest import mock
 
-from rbx_mcp_server.catalog import static_tools
-from rbx_mcp_server.errors import (
+from rblx_mcp_server.catalog import static_tools
+from rblx_mcp_server.errors import (
     AmbiguousOutcome,
     AmbiguousStudioError,
     ModeError,
@@ -13,8 +13,8 @@ from rbx_mcp_server.errors import (
     StudioConnectionError,
     ToolFailed,
 )
-from rbx_mcp_server.results import StudioState, ToolResult
-from rbx_mcp_server.session import Session
+from rblx_mcp_server.results import StudioState, ToolResult
+from rblx_mcp_server.session import Session
 
 _EDIT = "- Current Studio Mode: Edit\n- Available DataModels: Edit\n- Focused DataModel in the viewport: Edit\n"
 _PLAY = "- Current Studio Mode: Play\n- Available DataModels: Client, Server\n- Focused DataModel in the viewport: Client\n"
@@ -119,9 +119,9 @@ class _StudioList(FakeClient):
 
 class ConnectCleanupTests(unittest.TestCase):
     def _connect(self, client: FakeClient, *, wait_seconds: float = 0.0):
-        from rbx_mcp_server.agent import RobloxStudio
+        from rblx_mcp_server.agent import RobloxStudio
 
-        with mock.patch("rbx_mcp_server.agent.StudioClient.launch", return_value=client):
+        with mock.patch("rblx_mcp_server.agent.StudioClient.launch", return_value=client):
             return RobloxStudio.connect(wait_seconds=wait_seconds)
 
     def test_select_failure_closes_the_client(self) -> None:
@@ -144,10 +144,10 @@ class ConnectCleanupTests(unittest.TestCase):
         self.assertTrue(client.closed)
 
     def test_connect_auto_select_false_with_multiple_studios(self) -> None:
-        from rbx_mcp_server.agent import RobloxStudio
+        from rblx_mcp_server.agent import RobloxStudio
 
         client = FakeClient()
-        with mock.patch("rbx_mcp_server.agent.StudioClient.launch", return_value=client):
+        with mock.patch("rblx_mcp_server.agent.StudioClient.launch", return_value=client):
             agent = RobloxStudio.connect(auto_select=False)
         self.assertFalse(client.closed)
         self.assertIsNone(agent.session.studio_id)
@@ -168,7 +168,7 @@ class ConnectCleanupTests(unittest.TestCase):
                 return super().call_tool_raw(name, arguments, timeout)
 
         client = _DelayedClient()
-        with mock.patch("rbx_mcp_server.session.time.sleep"):
+        with mock.patch("rblx_mcp_server.session.time.sleep"):
             agent = self._connect(client, wait_seconds=5.0)
         self.assertEqual(agent.session.studio_id, "one")
         self.assertEqual(sum(1 for name, _ in client.calls if name == "list_roblox_studios"), 3)
@@ -177,7 +177,7 @@ class ConnectCleanupTests(unittest.TestCase):
 
 class CatalogAndTransportTests(unittest.TestCase):
     def test_unknown_tool_defaults_to_mutation_unless_read_only_hint(self) -> None:
-        from rbx_mcp_server.catalog import Registry
+        from rblx_mcp_server.catalog import Registry
 
         registry = Registry()
         registry.refresh([
@@ -192,7 +192,7 @@ class CatalogAndTransportTests(unittest.TestCase):
         self.assertFalse(r.mutates)
 
     def test_new_studio_tools_and_skill_aliases(self) -> None:
-        from rbx_mcp_server.catalog import Registry, static_tools
+        from rblx_mcp_server.catalog import Registry, static_tools
 
         tools = static_tools()
         for name in (
@@ -232,7 +232,7 @@ class CatalogAndTransportTests(unittest.TestCase):
         self.assertIsNone(session.studio_id)
 
     def test_script_write_skips_ensure_folders_for_existing_script(self) -> None:
-        from rbx_mcp_server.services.scripts import ScriptService
+        from rblx_mcp_server.services.scripts import ScriptService
 
         client = FakeClient()
         session = Session(client)  # type: ignore[arg-type]
@@ -247,9 +247,9 @@ class CatalogAndTransportTests(unittest.TestCase):
         self.assertIn("multi_edit", called_tools)
 
     def test_transport_default_command_macos_and_override(self) -> None:
-        from rbx_mcp_server import transport
+        from rblx_mcp_server import transport
 
-        with mock.patch.dict("os.environ", {"RBXMCP_STUDIO_MCP_CMD": "custom-mcp --flag"}, clear=False):
+        with mock.patch.dict("os.environ", {"RBLXMCP_STUDIO_MCP_CMD": "custom-mcp --flag"}, clear=False):
             self.assertEqual(transport.default_command(), ["custom-mcp", "--flag"])
 
         class _FakePath:
@@ -280,7 +280,7 @@ class CatalogAndTransportTests(unittest.TestCase):
             self.assertTrue(cmd[0].endswith("StudioMCP"))
 
     def test_short_stderr_tail_does_not_raise(self) -> None:
-        from rbx_mcp_server.transport import StdioTransport
+        from rblx_mcp_server.transport import StdioTransport
 
         transport = StdioTransport.__new__(StdioTransport)
         transport._stderr = ["mcp started"]
@@ -313,13 +313,13 @@ class CatalogAndTransportTests(unittest.TestCase):
             session.call("execute_luau", {"code": "return 1"})
 
     def test_extended_keycodes_are_accepted(self) -> None:
-        from rbx_mcp_server.keys import require_key
+        from rblx_mcp_server.keys import require_key
 
         for key in ("World0", "World95", "Thumbstick1Up", "Thumbstick2Right", "MouseWheel", "TrackpadPan", "ButtonCenter", "SpatialOrientation"):
             self.assertEqual(require_key(key), key)
 
     def test_windows_close_runs_taskkill_before_terminate(self) -> None:
-        from rbx_mcp_server import transport
+        from rblx_mcp_server import transport
 
         events: list[str] = []
 
@@ -360,7 +360,7 @@ class CatalogAndTransportTests(unittest.TestCase):
         self.assertLess(events.index("taskkill:taskkill"), events.index("terminate"))
 
     def test_headless_command_flags_and_validation(self) -> None:
-        from rbx_mcp_server.transport import headless_command
+        from rblx_mcp_server.transport import headless_command
 
         cmd_place = headless_command(place_id=12345, binary="/fake/Studio")
         self.assertEqual(cmd_place, [str(__import__("pathlib").Path("/fake/Studio")), "--headless", "-placeId", "12345"])
@@ -387,8 +387,8 @@ class ServiceEnhancementTests(unittest.TestCase):
         return session, client
 
     def test_cloud_invoke_401_and_waf_403_handling(self) -> None:
-        from rbx_mcp_server.errors import PermissionDenied
-        from rbx_mcp_server.services.cloud import CloudService
+        from rblx_mcp_server.errors import PermissionDenied
+        from rblx_mcp_server.services.cloud import CloudService
 
         session, client = self._session()
         cloud = CloudService(session)
@@ -439,7 +439,7 @@ class ServiceEnhancementTests(unittest.TestCase):
             cloud.invoke("POST", "/cloud/v2/items", body_encoding="xml")
 
     def test_asset_service_async_and_new_wrappers(self) -> None:
-        from rbx_mcp_server.services.assets import _ASYNC_TOOLS, AssetService
+        from rblx_mcp_server.services.assets import _ASYNC_TOOLS, AssetService
 
         for tool_name in ("generate_scene", "generate_texture", "generate_avatar", "auto_setup_avatar"):
             self.assertIn(tool_name, _ASYNC_TOOLS)
@@ -466,9 +466,9 @@ class ServiceEnhancementTests(unittest.TestCase):
         self.assertEqual(client.calls[-1][0], "segment_mesh")
 
     def test_input_service_plugin_gui_and_capture_helpers(self) -> None:
-        from rbx_mcp_server.errors import EditError
-        from rbx_mcp_server.services.capture import CaptureService
-        from rbx_mcp_server.services.input_sim import InputService
+        from rblx_mcp_server.errors import EditError
+        from rblx_mcp_server.services.capture import CaptureService
+        from rblx_mcp_server.services.input_sim import InputService
 
         session, client = self._session(mode="Edit")
         inp = InputService(session)
@@ -499,8 +499,8 @@ class ServiceEnhancementTests(unittest.TestCase):
         self.assertEqual(client.calls[-1][1]["plugin_gui_id"], "edit_explorer")
 
     def test_script_write_run_context_and_multi_replace(self) -> None:
-        from rbx_mcp_server.errors import EditError
-        from rbx_mcp_server.services.scripts import ScriptService
+        from rblx_mcp_server.errors import EditError
+        from rblx_mcp_server.services.scripts import ScriptService
 
         session, client = self._session(mode="Edit")
         svc = ScriptService(session)
@@ -544,10 +544,10 @@ class ServiceEnhancementTests(unittest.TestCase):
         self.assertEqual(len(me_calls[0]["edits"]), 2)
 
     def test_datamodel_injection_for_capture_inspect_scripts_and_assets(self) -> None:
-        from rbx_mcp_server.services.assets import AssetService
-        from rbx_mcp_server.services.capture import CaptureService
-        from rbx_mcp_server.services.datamodel import DataModelService
-        from rbx_mcp_server.services.scripts import ScriptService
+        from rblx_mcp_server.services.assets import AssetService
+        from rblx_mcp_server.services.capture import CaptureService
+        from rblx_mcp_server.services.datamodel import DataModelService
+        from rblx_mcp_server.services.scripts import ScriptService
 
         session, client = self._session(mode="Edit")
         cap = CaptureService(session)
@@ -611,7 +611,7 @@ class ServiceEnhancementTests(unittest.TestCase):
             assets.insert("12345")
 
     def test_registry_syncs_datamodels_and_studio_id_from_live_schema(self) -> None:
-        from rbx_mcp_server.catalog import Registry
+        from rblx_mcp_server.catalog import Registry
 
         registry = Registry()
         registry.refresh([
@@ -663,12 +663,12 @@ class ServiceEnhancementTests(unittest.TestCase):
         self.assertFalse(future_global.requires_studio_id)
 
     def test_nested_apply_scene_query_focus_screenshot_luau_diff_and_permissions(self) -> None:
-        from rbx_mcp_server.errors import EditError
-        from rbx_mcp_server.services.capture import CaptureService
-        from rbx_mcp_server.services.cloud import CloudService
-        from rbx_mcp_server.services.datamodel import DataModelService
-        from rbx_mcp_server.services.luau import LuauService
-        from rbx_mcp_server.services.scripts import ScriptService
+        from rblx_mcp_server.errors import EditError
+        from rblx_mcp_server.services.capture import CaptureService
+        from rblx_mcp_server.services.cloud import CloudService
+        from rblx_mcp_server.services.datamodel import DataModelService
+        from rblx_mcp_server.services.luau import LuauService
+        from rblx_mcp_server.services.scripts import ScriptService
 
         session, client = self._session(mode="Edit")
 

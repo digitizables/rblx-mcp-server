@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/digitizables/rbx-mcp-server/blob/main/docs/evidence.schema.json",
+  "$id": "https://github.com/digitizables/rblx-mcp-server/blob/main/docs/evidence.schema.json",
   "title": "Playtest evidence",
-  "description": "JSON record produced by rbx_mcp_server.evidence.evidence_record. Meanings are in docs/evidence.md.",
+  "description": "JSON record produced by rblx_mcp_server.evidence.evidence_record. Meanings are in docs/evidence.md.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -21,7 +21,7 @@
     "notes"
   ],
   "properties": {
-    "schema": { "const": "rbx-mcp-server.evidence/1" },
+    "schema": { "const": "rblx-mcp-server.evidence/1" },
     "kind": { "const": "playtest" },
     "captured_at": { "type": "string", "minLength": 1 },
     "studio_id": { "type": ["string", "null"] },

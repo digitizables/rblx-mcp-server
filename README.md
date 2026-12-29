@@ -1,8 +1,8 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/rbxmcp-logo.svg">
-    <source media="(prefers-color-scheme: light)" srcset="assets/rbxmcp-logo-light.svg">
-    <img alt="RbxMCP" src="assets/rbxmcp-logo-light.svg" height="64">
+    <source media="(prefers-color-scheme: dark)" srcset="assets/rblxmcp-logo.svg">
+    <source media="(prefers-color-scheme: light)" srcset="assets/rblxmcp-logo-light.svg">
+    <img alt="RblxMCP" src="assets/rblxmcp-logo-light.svg" height="64">
   </picture>
 </p>
 
@@ -12,22 +12,22 @@ An enhanced MCP server and Python toolkit over the [Roblox Studio MCP server](ht
 
 Use it two ways:
 
-- **As an MCP server.** `rbx-mcp-server mcp` (or `rbxmcp mcp` / `python -m rbx_mcp_server mcp`) connects Claude Code, Cursor, Antigravity, or any MCP host over stdio.
-- **As a Python library.** `RobloxStudio.connect()` from `rbx_mcp_server`.
+- **As an MCP server.** `rblx-mcp-server mcp` (or `rblxmcp mcp` / `python -m rblx_mcp_server mcp`) connects Claude Code, Cursor, Antigravity, or any MCP host over stdio.
+- **As a Python library.** `RobloxStudio.connect()` from `rblx_mcp_server`.
 
 It launches Studio's own MCP binary (`mcp.bat` on Windows, `StudioMCP` on macOS) over stdio with zero runtime dependencies (Python standard library only). Other MCP clients can stay connected at the same time. It is not affiliated with Roblox Corporation.
 
-## Why RbxMCP over raw Studio MCP?
+## Why RblxMCP over raw Studio MCP?
 
 - **Curated tool surface:** 20 core tools by default instead of dumping ~50 low-level schemas into your context window, with opt-in tool groups (`cloud`, `assets`, `input`, `places`, `plugins`).
 - **Spatial & UI inspection + auto-framed screenshots:** `scene_query` filters descendants by class/tag/name with 3D bounding boxes and GUI layout telemetry (`AbsolutePosition`, `AbsoluteSize`, `off_screen`), and `screenshot(focus_path=...)` auto-frames any Model or Part.
 - **Studio undo waypoints + nested builds:** `apply_instances` (including nested `children` trees), `destroy`, and optional `luau` edits wrap changes in `ChangeHistoryService` recordings so each AI batch is one clean `Ctrl+Z` step.
 - **Multi-window safe:** `studio_status` works even with 0 or 2+ Studio windows open, and `select_studio` switches between them cleanly.
-- **Playtest evidence, steps + probes:** `playtest` plays, runs ordered runtime `steps` (`luau`, `walk_to`, `press`, `type_text`, `click`, `wait`, `screenshot`, `probe`), runs Server/Client Luau probes before stop deletes the runtime copies, captures screenshots as images, anchors scrolled Output logs, and returns an `rbx-mcp-server.evidence/1` JSON record.
+- **Playtest evidence, steps + probes:** `playtest` plays, runs ordered runtime `steps` (`luau`, `walk_to`, `press`, `type_text`, `click`, `wait`, `screenshot`, `probe`), runs Server/Client Luau probes before stop deletes the runtime copies, captures screenshots as images, anchors scrolled Output logs, and returns an `rblx-mcp-server.evidence/1` JSON record.
 - **Fast incremental Rojo sync:** `rojo_sync` diffs script sources in bulk, skips unchanged scripts without per-script RPCs, refuses to fight an active `rojo serve`, and supports `dry_run` and `prune`.
 - **Up-to-date Roblox API guidance:** `roblox_guidance` unifies `get_best_practices`, `list_roblox_skills`/`get_roblox_skill` (with legacy aliases for older Studio builds), docs search/read, and `latest-features.json`.
 - **Modern MCP protocol:** Supports `2025-11-25` (plus `2025-06-18`, `2025-03-26`, `2024-11-05`), full tool `annotations`, `structuredContent`, `notifications/progress`, MCP Resources, and Prompts.
-- **Cross-platform:** Auto-detects Studio MCP on Windows and macOS, with `RBXMCP_STUDIO_MCP_CMD` override for custom setups.
+- **Cross-platform:** Auto-detects Studio MCP on Windows and macOS, with `RBLXMCP_STUDIO_MCP_CMD` override for custom setups.
 
 ## Requirements
 
@@ -39,19 +39,19 @@ It launches Studio's own MCP binary (`mcp.bat` on Windows, `StudioMCP` on macOS)
 ## Setup
 
 ```powershell
-git clone https://github.com/digitizables/rbx-mcp-server.git
-cd rbx-mcp-server
+git clone https://github.com/digitizables/rblx-mcp-server.git
+cd rblx-mcp-server
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1   # macOS/Linux: source .venv/bin/activate
 python -m pip install -e . -e plugins/host
-rbx-mcp-server doctor
+rblx-mcp-server doctor
 ```
 
 Without installing, from the repository root:
 
 ```powershell
 $env:PYTHONPATH = "src;plugins/host/src"   # macOS/Linux: PYTHONPATH=src:plugins/host/src
-python -m rbx_mcp_server doctor
+python -m rblx_mcp_server doctor
 ```
 
 CLI commands:
@@ -62,7 +62,7 @@ CLI commands:
 | `tree --path Workspace --depth 2` | Prints one shallow page of the tree. Read-only. |
 | `catalog` | Prints the static tool catalog. Does not connect. |
 | `steps` | Prints the recommended agent loop. Does not connect. |
-| `mcp [--tools GROUPS] [--studio-name NAME]` | Serves RbxMCP's tools, resources, and prompts over stdio. |
+| `mcp [--tools GROUPS] [--studio-name NAME]` | Serves RblxMCP's tools, resources, and prompts over stdio. |
 | `headless [--place-id ID \| --file PATH]` | Launches Headless Roblox Studio (`--headless`, Early Access) in the background. |
 
 ## Use it as an MCP server
@@ -70,7 +70,7 @@ CLI commands:
 For Claude Code:
 
 ```powershell
-claude mcp add rbx-mcp -- rbx-mcp-server mcp
+claude mcp add rblx-mcp -- rblx-mcp-server mcp
 ```
 
 Any host using JSON config:
@@ -78,22 +78,22 @@ Any host using JSON config:
 ```json
 {
   "mcpServers": {
-    "rbx-mcp": {
+    "rblx-mcp": {
       "command": "python",
-      "args": ["-m", "rbx_mcp_server", "mcp"]
+      "args": ["-m", "rblx_mcp_server", "mcp"]
     }
   }
 }
 ```
 
-Enable optional tool groups with `--tools` (`--tools all` enables every group, or pass `RBXMCP_TOOLS`):
+Enable optional tool groups with `--tools` (`--tools all` enables every group, or pass `RBLXMCP_TOOLS`):
 
 ```json
 {
   "mcpServers": {
-    "rbx-mcp": {
+    "rblx-mcp": {
       "command": "python",
-      "args": ["-m", "rbx_mcp_server", "mcp", "--tools", "core,cloud,assets,input,places,plugins"]
+      "args": ["-m", "rblx_mcp_server", "mcp", "--tools", "core,cloud,assets,input,places,plugins"]
     }
   }
 }
@@ -132,18 +132,18 @@ Enable optional tool groups with `--tools` (`--tools all` enables every group, o
 
 | Variable | Purpose |
 | --- | --- |
-| `RBXMCP_TOOLS` | Default tool groups for `mcp` (default: `core`) |
-| `RBXMCP_STUDIO_NAME` | Auto-select Studio whose name contains this text (legacy fallback: `ROBLOX_STUDIO_NAME`) |
-| `RBXMCP_ARTIFACTS` | Screenshot output folder (legacy fallback: `ROBLOX_STUDIO_ARTIFACTS`) |
-| `RBXMCP_STUDIO_MCP_CMD` | Custom Studio MCP launcher command |
-| `RBXMCP_STUDIO_BINARY` | Custom Roblox Studio executable path for `headless` launches |
-| `RBXMCP_CONFIRM` | Set to `1` to allow mutating examples/plugin commands (legacy fallback: `ROBLOX_STUDIO_CONFIRM`) |
+| `RBLXMCP_TOOLS` | Default tool groups for `mcp` (default: `core`) |
+| `RBLXMCP_STUDIO_NAME` | Auto-select Studio whose name contains this text (legacy fallback: `ROBLOX_STUDIO_NAME`) |
+| `RBLXMCP_ARTIFACTS` | Screenshot output folder (legacy fallback: `ROBLOX_STUDIO_ARTIFACTS`) |
+| `RBLXMCP_STUDIO_MCP_CMD` | Custom Studio MCP launcher command |
+| `RBLXMCP_STUDIO_BINARY` | Custom Roblox Studio executable path for `headless` launches |
+| `RBLXMCP_CONFIRM` | Set to `1` to allow mutating examples/plugin commands (legacy fallback: `ROBLOX_STUDIO_CONFIRM`) |
 | `ROJO_PROJECT_DIR` | Default project directory for `rojo_sync` |
 
 ## Use it as a Python library
 
 ```python
-from rbx_mcp_server import RobloxStudio
+from rblx_mcp_server import RobloxStudio
 
 with RobloxStudio.connect(name_contains="Place1") as agent:
     result = agent.loop.change_and_verify(
@@ -169,7 +169,7 @@ with RobloxStudio.connect(name_contains="Place1") as agent:
     print(result["evidence"]["schema"], result["evidence"]["passed"])
 ```
 
-Runnable copies are in `examples/`. Examples `03`, `04`, and `05` refuse to run until `RBXMCP_CONFIRM=1` (or `ROBLOX_STUDIO_CONFIRM=1`) is set. `RobloxStudio.connect()` defaults to `wait_seconds=8.0` so cold launches wait for Studio's ~3.5s IPC attach before raising `NoStudioError`.
+Runnable copies are in `examples/`. Examples `03`, `04`, and `05` refuse to run until `RBLXMCP_CONFIRM=1` (or `ROBLOX_STUDIO_CONFIRM=1`) is set. `RobloxStudio.connect()` defaults to `wait_seconds=8.0` so cold launches wait for Studio's ~3.5s IPC attach before raising `NoStudioError`.
 
 ## Errors and retries
 
@@ -182,7 +182,7 @@ Key exceptions: `NoStudioError`, `AmbiguousStudioError`, `ModeError`, `ToolUnava
 
 ## Plugins
 
-`plugins/host` provides plugin discovery, config, and the `roblox-plugins` CLI. Plugins register via the `rbx_mcp_server.plugins` entry point group (legacy `roblox_studio.plugins` is also scanned) or a `plugins/*/plugin.json` folder. See [docs/plugins.md](docs/plugins.md), [plugins/host/README.md](plugins/host/README.md), and [RbxLoom](https://github.com/digitizables/rbx-loom) for a companion verification plugin.
+`plugins/host` provides plugin discovery, config, and the `roblox-plugins` CLI. Plugins register via the `rblx_mcp_server.plugins` entry point group (legacy `roblox_studio.plugins` is also scanned) or a `plugins/*/plugin.json` folder. See [docs/plugins.md](docs/plugins.md), [plugins/host/README.md](plugins/host/README.md), and [RblxLoom](https://github.com/digitizables/rblx-loom) for a companion verification plugin.
 
 ## Tests
 
@@ -194,8 +194,8 @@ python -m unittest discover -s tests -v
 ## Layout
 
 ```
-assets/               RbxMCP brand logo SVGs (dark & light mode README)
-src/rbx_mcp_server/   MCP server, client, session, services, Rojo sync, CLI
+assets/               RblxMCP brand logo SVGs (dark & light mode README)
+src/rblx_mcp_server/   MCP server, client, session, services, Rojo sync, CLI
 plugins/host/         plugin discovery, config, and roblox-plugins CLI
 examples/             read-only and opt-in mutating samples
 docs/                 architecture, playbook, tool catalog, limits, evidence, sources

@@ -1,6 +1,6 @@
 # Agent playbook
 
-Use this order. It matches `python -m rbx_mcp_server steps` and the constraints on the MCP tools.
+Use this order. It matches `python -m rblx_mcp_server steps` and the constraints on the MCP tools.
 
 1. List Studio windows. If several are open, ask which place. Do not pick one by being first.
 2. Check current Roblox best practices and load the Studio skill that matches the task (`agent.docs.best_practices()`, `agent.skills.list()`, then `agent.skills.load(name)` or `ensure` — or the `roblox_guidance` MCP tool). The 16 built-in skills observed are `rbx-configs-experimentation`, `rbx-create-skill`, `rbx-debug`, `rbx-device-simulator-lua`, `rbx-docs-search`, `rbx-generate-animation`, `rbx-import-asset`, `rbx-instrument-analytics`, `rbx-network-simulator`, `rbx-open-cloud-usage`, `rbx-perf-profiling`, `rbx-permissions`, `rbx-scene-analysis`, `rbx-server-authority-helper`, `rbx-ugc-validation`, `rbx-unit-test`. A custom skill cannot start with `rbx-`. A user copy of a built-in skill stops receiving Roblox's updates.
