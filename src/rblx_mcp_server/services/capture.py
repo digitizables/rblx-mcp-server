@@ -150,6 +150,7 @@ class CaptureService:
         import shutil
         import subprocess
         from pathlib import Path
+
         from rblx_mcp_server.errors import EditError, ToolFailed
 
         if frames < 2 or frames > 12:

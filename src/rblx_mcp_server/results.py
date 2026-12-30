@@ -6,8 +6,8 @@ caller still has the original text.
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field, is_dataclass
 import hashlib
+from dataclasses import asdict, dataclass, field, is_dataclass
 from pathlib import Path
 from typing import Any
 

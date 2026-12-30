@@ -69,10 +69,11 @@ class AssetService:
         strip_package_links: bool = True,
     ) -> str:
         if sanitize:
+            import json
+
             from rblx_mcp_server.luau_gen import asset_sanitize_program
             from rblx_mcp_server.paths import tree_path
             from rblx_mcp_server.services.luau import LuauService
-            import json
 
             try:
                 numeric_id = int(str(asset_id).strip())

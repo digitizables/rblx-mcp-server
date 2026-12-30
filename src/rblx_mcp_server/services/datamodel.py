@@ -362,6 +362,7 @@ class DataModelService:
         """Serialize selected instances to a local ``.rbxm`` file via SerializationService."""
         import base64
         from pathlib import Path
+
         from rblx_mcp_server.luau_gen import export_rbxm_program
 
         normalized = [tree_path(p) or p for p in instance_paths]
@@ -396,6 +397,7 @@ class DataModelService:
         import base64
         import urllib.request
         from pathlib import Path
+
         from rblx_mcp_server.luau_gen import import_rbxm_program
 
         sources = [x is not None for x in (file_path, url, data_b64)]
@@ -407,7 +409,7 @@ class DataModelService:
         elif url is not None:
             if not url.startswith(("http://", "https://")):
                 raise EditError("url must start with http:// or https://")
-            with urllib.request.urlopen(url, timeout=30) as resp:  # noqa: S310 — explicit user-supplied URL
+            with urllib.request.urlopen(url, timeout=30) as resp:
                 raw_bytes = resp.read()
             encoded = base64.b64encode(raw_bytes).decode("ascii")
         else:

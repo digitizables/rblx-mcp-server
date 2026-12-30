@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 from rblx_mcp_server.__main__ import main as cli_main
 from rblx_mcp_server.context import Context
-from rblx_mcp_server.errors import EditError
+from rblx_mcp_server.errors import EditError, HighRiskRefused
 from rblx_mcp_server.luau_gen import (
     asset_sanitize_program,
     bulk_replace_program,
@@ -207,7 +207,7 @@ class ServerModeTests(unittest.TestCase):
 
     def test_compact_mode_omits_structured_content_and_keeps_images(self) -> None:
         fake_agent = SimpleNamespace(
-            studios=lambda: [],
+            studios=list,
             session=SimpleNamespace(
                 studio_id=None,
                 registry=SimpleNamespace(names=list, missing_from_live=list, unknown_to_overlay=list),
@@ -294,7 +294,7 @@ class ServiceFeatureTests(unittest.TestCase):
     def test_datamodel_diagnostics_diff_and_rbxm(self) -> None:
         snapshot_pass = 0
 
-        def responder(name: str, args: dict, _dm: str | None) -> RawToolResult:
+        def responder(name: str, args: dict, _dm: str | None) -> ToolResult:
             nonlocal snapshot_pass
             code = args.get("code", "")
             if "DeveloperMemoryTag" in code:
@@ -375,14 +375,14 @@ class ServiceFeatureTests(unittest.TestCase):
         cloud = CloudService(FakeSession(responder))
         got = cloud.experience("get", 1234)
         self.assertEqual(got["endpoint"], "/cloud/v2/universes/1234")
-        with self.assertRaises(Exception):
+        with self.assertRaises(HighRiskRefused):
             cloud.monetization("create", 1234, fields={"name": "Coins"})
 
     def test_playtest_wait_until_network_profile_and_storyboard(self) -> None:
         polls = 0
         shot_idx = 0
 
-        def responder(name: str, args: dict, dm: str | None) -> RawToolResult:
+        def responder(name: str, args: dict, dm: str | None) -> ToolResult:
             nonlocal polls, shot_idx
             if name == "start_stop_play":
                 return ToolResult(name=name, text="ok")
@@ -434,8 +434,8 @@ class ServiceFeatureTests(unittest.TestCase):
                 self.assertEqual(sb["grid"], "3x2")
 
     def test_cli_setup_outputs_host_configs(self) -> None:
-        from io import StringIO
         from contextlib import redirect_stdout
+        from io import StringIO
 
         buf = StringIO()
         with redirect_stdout(buf):

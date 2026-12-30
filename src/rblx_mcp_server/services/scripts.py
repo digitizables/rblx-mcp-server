@@ -6,7 +6,13 @@ import difflib
 from typing import Any
 
 from rblx_mcp_server.errors import EditError, ToolFailed
-from rblx_mcp_server.luau_gen import _HELPERS, bulk_replace_program, ensure_folders, lint_luau_source, luau_string
+from rblx_mcp_server.luau_gen import (
+    _HELPERS,
+    bulk_replace_program,
+    ensure_folders,
+    lint_luau_source,
+    luau_string,
+)
 from rblx_mcp_server.parsers import parse_script_read
 from rblx_mcp_server.paths import (
     SCRIPT_CLASSES,
