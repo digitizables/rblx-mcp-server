@@ -1,9 +1,5 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/rblxmcp-logo.svg">
-    <source media="(prefers-color-scheme: light)" srcset="assets/rblxmcp-logo-light.svg">
-    <img alt="RblxMCP" src="assets/rblxmcp-logo-light.svg" height="64">
-  </picture>
+  <img alt="RblxMCP" src="assets/rblxmcp-logo.svg" height="68">
 </p>
 <p align="center">
   <img alt="Undo-Wrapped Edits" src="assets/tag-undo-wrapped.svg" height="28">
