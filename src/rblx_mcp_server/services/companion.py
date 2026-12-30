@@ -5,7 +5,7 @@ from __future__ import annotations
 import base64
 import json
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -144,7 +144,7 @@ class CompanionService:
             if output_path:
                 dest = Path(output_path)
             else:
-                stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+                stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
                 dest = self.session.context.artifacts / "micro-profiler" / f"{target}-{stamp}.gprx"
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_bytes(raw)

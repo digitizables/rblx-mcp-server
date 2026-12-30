@@ -10,8 +10,8 @@ from rblx_mcp_server.companion.installer import (
 )
 
 __all__ = [
-    "CompanionBridge",
     "DEFAULT_COMPANION_PORT",
+    "CompanionBridge",
     "companion_plugin_status",
     "default_plugins_dir",
     "install_companion_plugin",

@@ -75,7 +75,7 @@ class CompanionBridge:
             bridge = self
 
             class _Handler(BaseHTTPRequestHandler):
-                def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+                def log_message(self, format: str, *args: object) -> None:
                     return None
 
                 def _send_json(self, code: int, payload: dict[str, Any]) -> None:
@@ -92,13 +92,13 @@ class CompanionBridge:
                     data = json.loads(raw.decode("utf-8"))
                     return data if isinstance(data, dict) else {}
 
-                def do_GET(self) -> None:  # noqa: N802
+                def do_GET(self) -> None:
                     if self.path == "/status":
                         self._send_json(200, {"ok": True, "peers": bridge.peers()})
                         return
                     self._send_json(404, {"ok": False, "error": "not found"})
 
-                def do_POST(self) -> None:  # noqa: N802
+                def do_POST(self) -> None:
                     body = self._read_json()
                     if self.path == "/register":
                         peer = bridge._register_peer(body)
