@@ -14,7 +14,7 @@ An enhanced MCP server and Python toolkit over the [Roblox Studio MCP server](ht
 
 Use it two ways:
 
-- **As an MCP server.** `rblx-mcp-server mcp` (or `rblxmcp mcp` / `python -m rblx_mcp_server mcp`) connects Claude Code, Cursor, Antigravity, or any MCP host over stdio.
+- **As an MCP server.** `rblx-mcp-server mcp` (or `rblxmcp mcp` / `python -m rblx_mcp_server mcp`) connects Claude Code, Grok Build, Antigravity, or any MCP host over stdio.
 - **As a Python library.** `RobloxStudio.connect()` from `rblx_mcp_server`.
 
 It launches Studio's own MCP binary (`mcp.bat` on Windows, `StudioMCP` on macOS) over stdio with zero runtime dependencies (Python standard library only). Other MCP clients can stay connected at the same time. It is not affiliated with Roblox Corporation.
