@@ -40,7 +40,7 @@ rblxmcp = "rblx_mcp_server.__main__:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-rblx_mcp_server = ["py.typed"]
+rblx_mcp_server = ["py.typed", "companion/*.lua"]
 
 [tool.ruff]
 line-length = 110

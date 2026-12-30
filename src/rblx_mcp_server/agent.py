@@ -11,6 +11,7 @@ from rblx_mcp_server.results import StudioInfo
 from rblx_mcp_server.services.assets import AssetService
 from rblx_mcp_server.services.capture import CaptureService
 from rblx_mcp_server.services.cloud import CloudService
+from rblx_mcp_server.services.companion import CompanionService
 from rblx_mcp_server.services.datamodel import DataModelService
 from rblx_mcp_server.services.docs import DocsService
 from rblx_mcp_server.services.input_sim import InputService
@@ -42,6 +43,7 @@ class RobloxStudio:
         self.cloud = CloudService(session)
         self.skills = SkillService(session)
         self.input = InputService(session)
+        self.companion = CompanionService(session)
         self.loop = Loop(self)
 
     @classmethod

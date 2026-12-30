@@ -45,7 +45,7 @@ def main(argv: list[str] | None = None) -> int:
         default=os.environ.get("RBLXMCP_TOOLS", "core"),
         help=(
             "Comma-separated tool groups: core, cloud, assets, input, places, plugins, "
-            "diagnostics, simulation, serialization, or all (default: core)."
+            "diagnostics, simulation, serialization, companion, or all (default: core)."
         ),
     )
     mcp.add_argument("--studio-name", help="Auto-select the Studio whose name contains this text.")
@@ -56,6 +56,13 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Advertise essential tools plus load_tool for progressive schema loading.",
     )
+    comp = sub.add_parser(
+        "companion",
+        help="Manage the optional RblxMCP Companion Studio plugin (breakpoints, profilers, multiplayer).",
+    )
+    comp.add_argument("action", choices=("install", "uninstall", "status"), help="Plugin management action.")
+    comp.add_argument("--dir", dest="plugins_dir", help="Override Roblox Studio's Plugins directory.")
+    comp.add_argument("--port", type=int, default=58742, help="Local HTTP bridge port (default: 58742).")
     setup = sub.add_parser("setup", help="Print MCP client configuration for a host (no Studio connection).")
     setup.add_argument(
         "host",
@@ -71,6 +78,21 @@ def main(argv: list[str] | None = None) -> int:
     headless_target.add_argument("--place-id", type=int, help="Roblox place ID to open.")
     headless_target.add_argument("--file", dest="file_path", help="Local .rbxl or .rbxlx file path to open.")
     args = parser.parse_args(argv)
+    if args.command == "companion":
+        from rblx_mcp_server.companion import (
+            companion_plugin_status,
+            install_companion_plugin,
+            uninstall_companion_plugin,
+        )
+
+        if args.action == "install":
+            out = install_companion_plugin(args.plugins_dir, port=args.port)
+        elif args.action == "uninstall":
+            out = uninstall_companion_plugin(args.plugins_dir)
+        else:
+            out = companion_plugin_status(args.plugins_dir)
+        print(json.dumps(out, indent=2))
+        return 0
     if args.command == "setup":
         print(_render_host_config(
             args.host,

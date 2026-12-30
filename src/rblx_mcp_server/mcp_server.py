@@ -54,7 +54,15 @@ TOOL_GROUPS = (
     "diagnostics",
     "simulation",
     "serialization",
+    "companion",
 )
+_COMPANION_TOOL_NAMES = frozenset({
+    "companion_status",
+    "breakpoints",
+    "script_profiler",
+    "micro_profiler",
+    "multiplayer_playtest",
+})
 _ESSENTIAL_TOOLS = frozenset({
     "studio_status",
     "select_studio",
@@ -1224,6 +1232,68 @@ def _import_rbxm(agent: Any, args: dict[str, Any]) -> ToolOutput:
     return _json_output(payload)
 
 
+def _companion_status(agent: Any, _args: dict[str, Any]) -> ToolOutput:
+    return _json_output(agent.companion.status())
+
+
+def _breakpoints(agent: Any, args: dict[str, Any]) -> ToolOutput:
+    return _json_output(
+        agent.companion.breakpoints(
+            args.get("action") or "list",
+            script_path=args.get("script_path") or None,
+            line=args.get("line"),
+            condition=args.get("condition") or None,
+            log_message=args.get("log_message") or None,
+            continue_execution=args.get("continue_execution"),
+            enabled=bool(args.get("enabled", True)),
+            target=args.get("target") or "edit",
+        )
+    )
+
+
+def _script_profiler(agent: Any, args: dict[str, Any]) -> ToolOutput:
+    return _json_output(
+        agent.companion.script_profiler(
+            target=args.get("target") or "server",
+            duration_ms=int(args.get("duration_ms", 1000)),
+            frequency=int(args.get("frequency", 1000)),
+            max_functions=int(args.get("max_functions", 20)),
+            min_total_us=int(args.get("min_total_us", 0)),
+            filter_text=args.get("filter") or None,
+            include_native=bool(args.get("include_native", False)),
+            include_plugin=bool(args.get("include_plugin", False)),
+        )
+    )
+
+
+def _micro_profiler(agent: Any, args: dict[str, Any]) -> ToolOutput:
+    return _json_output(
+        agent.companion.micro_profiler(
+            args.get("action") or "capture",
+            target=args.get("target") or "server",
+            duration_ms=int(args.get("duration_ms", 1000)),
+            output_path=args.get("output_path") or None,
+            capture_path=args.get("capture_path") or None,
+            max_frames=int(args.get("max_frames", 200)),
+            spike_frames=int(args.get("spike_frames", 5)),
+        )
+    )
+
+
+def _multiplayer_playtest(agent: Any, args: dict[str, Any]) -> ToolOutput:
+    return _json_output(
+        agent.companion.multiplayer(
+            args.get("action") or "state",
+            num_players=int(args.get("num_players", 2)),
+            test_args=args.get("test_args") or None,
+            target=args.get("target") or None,
+            code=args.get("code") or None,
+            count=int(args.get("count", 1)),
+            wait_seconds=float(args.get("wait_seconds", 15.0)),
+        )
+    )
+
+
 def _build_core_tools() -> list[Tool]:
     return [
         Tool(
@@ -1964,6 +2034,81 @@ def _build_serialization_tools() -> list[Tool]:
     ]
 
 
+def _build_companion_tools() -> list[Tool]:
+    return [
+        Tool(
+            "companion_status",
+            "Check RblxMCP Companion Studio plugin install state, local HTTP bridge, and connected peers. Read-only.",
+            _obj({}),
+            _companion_status,
+            read_only=True,
+            idempotent=True,
+        ),
+        Tool(
+            "breakpoints",
+            "List, set (with optional condition/logpoint), remove, or clear ScriptDebuggerService breakpoints via Companion.",
+            _obj({
+                "action": {"type": "string", "enum": ["list", "set", "remove", "clear"]},
+                "script_path": _STR,
+                "line": _INT,
+                "condition": _STR,
+                "log_message": _STR,
+                "continue_execution": _BOOL,
+                "enabled": _BOOL,
+                "target": _STR,
+            }),
+            _breakpoints,
+            destructive=False,
+        ),
+        Tool(
+            "script_profiler",
+            "Capture timed ScriptProfilerService CPU samples on a running server or client peer via Companion. Read-only.",
+            _obj({
+                "target": _STR,
+                "duration_ms": _INT,
+                "frequency": _INT,
+                "max_functions": _INT,
+                "min_total_us": _INT,
+                "filter": _STR,
+                "include_native": _BOOL,
+                "include_plugin": _BOOL,
+            }),
+            _script_profiler,
+            read_only=True,
+        ),
+        Tool(
+            "micro_profiler",
+            "Capture, start, stop, or analyze LibMP MicroProfiler .gprx recordings and frame spikes via Companion. Read-only.",
+            _obj({
+                "action": {"type": "string", "enum": ["capture", "start", "stop", "analyze"]},
+                "target": _STR,
+                "duration_ms": _INT,
+                "output_path": _STR,
+                "capture_path": _STR,
+                "max_frames": _INT,
+                "spike_frames": _INT,
+            }),
+            _micro_profiler,
+            read_only=True,
+        ),
+        Tool(
+            "multiplayer_playtest",
+            "Start, inspect, evaluate Luau on, add players, leave a client, or stop multi-client StudioTestService sessions.",
+            _obj({
+                "action": {"type": "string", "enum": ["start", "state", "eval", "add_players", "leave_client", "stop"]},
+                "num_players": _INT,
+                "test_args": {"type": "object"},
+                "target": _STR,
+                "code": _STR,
+                "count": _INT,
+                "wait_seconds": _NUM,
+            }),
+            _multiplayer_playtest,
+            destructive=True,
+        ),
+    ]
+
+
 def parse_tool_groups(spec: str | Iterable[str] | None) -> tuple[str, ...]:
     if not spec:
         return ("core",)
@@ -2000,6 +2145,8 @@ def build_tools(groups: str | Iterable[str] | None = ("core",)) -> list[Tool]:
         tools.extend(_build_simulation_tools())
     if "serialization" in selected:
         tools.extend(_build_serialization_tools())
+    if "companion" in selected:
+        tools.extend(_build_companion_tools())
     return tools
 
 
@@ -2092,6 +2239,7 @@ class Server:
         self.defer_tools = defer_tools
         self._progress_sink = progress_sink
         self._protocol_version: str = PROTOCOL_VERSIONS[0]
+        self._companion_bridge: Any = None
 
         catalog = list(TOOLS if tools is None else tools)
         if read_only:
@@ -2309,6 +2457,18 @@ class Server:
             for attempt in (1, 2):
                 try:
                     agent = self.connection.agent() if tool.name != "load_tool" else None
+                    if (
+                        agent is not None
+                        and tool.name in _COMPANION_TOOL_NAMES
+                        and hasattr(agent, "companion")
+                        and getattr(agent.companion, "_bridge", None) is None
+                    ):
+                        if self._companion_bridge is None:
+                            from rblx_mcp_server.companion import CompanionBridge
+
+                            self._companion_bridge = CompanionBridge()
+                            self._companion_bridge.start()
+                        agent.companion._bridge = self._companion_bridge
                     output = tool.handler(agent, arguments)
                     if tool.name == "select_studio":
                         selected_id = None
@@ -2373,6 +2533,11 @@ class Server:
         writer = _SinkWriter(sink)
         prev_sink = self._progress_sink
         self._progress_sink = writer.write
+        if any(name in _COMPANION_TOOL_NAMES for name in self._all_tools) and self._companion_bridge is None:
+            from rblx_mcp_server.companion import CompanionBridge
+
+            self._companion_bridge = CompanionBridge()
+            self._companion_bridge.start()
         _log(f"ready (v{__version__}, {len(self.tools)} tools)")
         try:
             while True:
@@ -2425,6 +2590,9 @@ class Server:
                         writer.write(reply)
         finally:
             self._progress_sink = prev_sink
+            if self._companion_bridge is not None:
+                self._companion_bridge.stop()
+                self._companion_bridge = None
             self.connection.drop()
 
 

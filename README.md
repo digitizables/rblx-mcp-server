@@ -66,6 +66,7 @@ CLI commands:
 | `steps` | Prints the recommended agent loop. Does not connect. |
 | `mcp [--tools GROUPS] [--studio-name NAME] [--read-only] [--compact] [--defer-tools]` | Serves RblxMCP's tools, resources, and prompts over stdio. |
 | `setup <host> [--tools GROUPS] [--read-only] [--compact] [--defer-tools]` | Prints ready-to-paste MCP client configuration for `claude-code`, `grok-build`, `antigravity`, or `codex`. |
+| `companion <install\|uninstall\|status> [--dir PATH] [--port PORT]` | Installs, removes, or checks the optional `RblxMCPCompanion.server.lua` Studio plugin. |
 | `headless [--place-id ID \| --file PATH]` | Launches Headless Roblox Studio (`--headless`, Early Access) in the background. |
 
 ## Use it as an MCP server
@@ -125,6 +126,7 @@ Enable optional tool groups with `--tools` (`--tools all` enables every group, o
 - **`diagnostics`**: `memory_breakdown` (`Enum.DeveloperMemoryTag` per peer), `scene_analysis` (`SceneAnalysisService` cost breakdown), `spatial_audit` (floating unanchored parts, coincident/Z-fighting parts, empty `MeshPart`s, GUI issues), `place_diff` (`snapshot` / `diff`)
 - **`simulation`**: `network_sim` (`NetworkSettings` delay, jitter, and packet-loss simulation), `device_sim` (`StudioDeviceSimulatorService` presets), `device_matrix` (up to 6 multi-resolution comparison screenshots with automatic restore)
 - **`serialization`**: `export_rbxm` and `import_rbxm` (local file, HTTP(S) URL, or base64 `.rbxm` models via `SerializationService` + Studio undo)
+- **`companion`**: `companion_status`, `breakpoints` (`ScriptDebuggerService` breakpoints & logpoints), `script_profiler` (`ScriptProfilerService` CPU hotspots), `micro_profiler` (`LibMP` `.gprx` capture & frame spikes), and `multiplayer_playtest` (multi-client `StudioTestService` sessions + per-peer `eval`) — install once via `rblx-mcp-server companion install`
 - **`input`**: `input_sim` (`press`, `type_text`, `click`, `move_to`, `scroll`, `walk_to`, `list_plugin_guis`, `capture_plugin_gui` — supports `plugin_gui_id` in Edit or Play mode)
 - **`places`**: `place_manage` (`list`, `open`, `close`, `save`, `launch_headless` — `close`, `save`, and `launch_headless` require `confirm=true`)
 - **`plugins`**: dynamically exposes installed `roblox_studio_plugin_host` plugins as `plugin_<id>_<command>`
