@@ -47,7 +47,7 @@ class CompanionInstallerTests(unittest.TestCase):
             self.assertIn("local DEFAULT_PORT = 59001", installed_lua)
             self.assertIn('local DEFAULT_ICON_ASSET_ID = "123456"', installed_lua)
             self.assertIn("CreateDockWidgetPluginGui", installed_lua)
-            self.assertTrue((Path(res["path"]).parent.exists()))
+            self.assertTrue(Path(res["path"]).parent.exists())
 
             status = companion_plugin_status(tmp)
             self.assertTrue(status["installed"])
