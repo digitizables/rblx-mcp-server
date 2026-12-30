@@ -21,7 +21,7 @@ It launches Studio's own MCP binary (`mcp.bat` on Windows, `StudioMCP` on macOS)
 
 ## Why RblxMCP over raw Studio MCP?
 
-- **Curated tool surface:** 20 core tools by default instead of dumping ~50 low-level schemas into your context window, with opt-in tool groups (`cloud`, `assets`, `input`, `places`, `plugins`).
+- **Curated tool surface:** 20 core tools by default instead of dumping ~50 low-level schemas into your context window, with opt-in tool groups (`cloud`, `assets`, `diagnostics`, `simulation`, `serialization`, `companion`, `input`, `places`, `plugins`).
 - **Spatial & UI inspection + auto-framed screenshots:** `scene_query` filters descendants by class/tag/name with 3D bounding boxes and GUI layout telemetry (`AbsolutePosition`, `AbsoluteSize`, `off_screen`), and `screenshot(focus_path=...)` auto-frames any Model or Part.
 - **Studio undo waypoints + nested builds:** `apply_instances` (including nested `children` trees), `destroy`, and optional `luau` edits wrap changes in `ChangeHistoryService` recordings so each AI batch is one clean `Ctrl+Z` step.
 - **Multi-window safe:** `studio_status` works even with 0 or 2+ Studio windows open, and `select_studio` switches between them cleanly.
@@ -66,7 +66,7 @@ CLI commands:
 | `steps` | Prints the recommended agent loop. Does not connect. |
 | `mcp [--tools GROUPS] [--studio-name NAME] [--read-only] [--compact] [--defer-tools]` | Serves RblxMCP's tools, resources, and prompts over stdio. |
 | `setup <host> [--tools GROUPS] [--read-only] [--compact] [--defer-tools]` | Prints ready-to-paste MCP client configuration for `claude-code`, `grok-build`, `antigravity`, or `codex`. |
-| `companion <install\|uninstall\|status> [--dir PATH] [--port PORT]` | Installs, removes, or checks the optional `RblxMCP Companion.server.lua` Studio plugin. |
+| `companion <install\|uninstall\|status> [--dir PATH] [--port PORT] [--icon-asset-id ID]` | Installs, removes, or checks the optional `RblxMCP Companion.server.lua` Studio plugin. |
 | `headless [--place-id ID \| --file PATH]` | Launches Headless Roblox Studio (`--headless`, Early Access) in the background. |
 
 ## Use it as an MCP server
@@ -126,7 +126,7 @@ Enable optional tool groups with `--tools` (`--tools all` enables every group, o
 - **`diagnostics`**: `memory_breakdown` (`Enum.DeveloperMemoryTag` per peer), `scene_analysis` (`SceneAnalysisService` cost breakdown), `spatial_audit` (floating unanchored parts, coincident/Z-fighting parts, empty `MeshPart`s, GUI issues), `place_diff` (`snapshot` / `diff`)
 - **`simulation`**: `network_sim` (`NetworkSettings` delay, jitter, and packet-loss simulation), `device_sim` (`StudioDeviceSimulatorService` presets), `device_matrix` (up to 6 multi-resolution comparison screenshots with automatic restore)
 - **`serialization`**: `export_rbxm` and `import_rbxm` (local file, HTTP(S) URL, or base64 `.rbxm` models via `SerializationService` + Studio undo)
-- **`companion`**: `companion_status`, `breakpoints` (`ScriptDebuggerService` breakpoints & logpoints), `script_profiler` (`ScriptProfilerService` CPU hotspots), `micro_profiler` (`LibMP` `.gprx` capture & frame spikes), and `multiplayer_playtest` (multi-client `StudioTestService` sessions + per-peer `eval`) — install once via `rblx-mcp-server companion install`
+- **`companion`**: `companion_status`, `breakpoints` (`ScriptDebuggerService` breakpoints & logpoints), `script_profiler` (`ScriptProfilerService` CPU hotspots on `server` or `client-*`), `micro_profiler` (`LibMP` `.gprx` capture when available or `RunService`/`Stats` frame-spike capture & analysis), and `multiplayer_playtest` (multi-client `StudioTestService` sessions + per-peer `eval`) — install once via `rblx-mcp-server companion install`
 - **`input`**: `input_sim` (`press`, `type_text`, `click`, `move_to`, `scroll`, `walk_to`, `list_plugin_guis`, `capture_plugin_gui` — supports `plugin_gui_id` in Edit or Play mode)
 - **`places`**: `place_manage` (`list`, `open`, `close`, `save`, `launch_headless` — `close`, `save`, and `launch_headless` require `confirm=true`)
 - **`plugins`**: dynamically exposes installed `roblox_studio_plugin_host` plugins as `plugin_<id>_<command>`
@@ -151,6 +151,7 @@ Enable optional tool groups with `--tools` (`--tools all` enables every group, o
 | `RBLXMCP_ARTIFACTS` | Screenshot output folder (legacy fallback: `ROBLOX_STUDIO_ARTIFACTS`) |
 | `RBLXMCP_STUDIO_MCP_CMD` | Custom Studio MCP launcher command |
 | `RBLXMCP_STUDIO_BINARY` | Custom Roblox Studio executable path for `headless` launches |
+| `RBLXMCP_COMPANION_PORT` | Localhost bridge port for `RblxMCP Companion` (default: `58742`) |
 | `RBLXMCP_CONFIRM` | Set to `1` to allow mutating examples/plugin commands (legacy fallback: `ROBLOX_STUDIO_CONFIRM`) |
 | `ROJO_PROJECT_DIR` | Default project directory for `rojo_sync` |
 
@@ -198,6 +199,17 @@ Key exceptions: `NoStudioError`, `AmbiguousStudioError`, `ModeError`, `ToolUnava
 
 `plugins/host` provides plugin discovery, config, and the `roblox-plugins` CLI. Plugins register via the `rblx_mcp_server.plugins` entry point group (legacy `roblox_studio.plugins` is also scanned) or a `plugins/*/plugin.json` folder. See [docs/plugins.md](docs/plugins.md), [plugins/host/README.md](plugins/host/README.md), and [RblxLoom](https://github.com/digitizables/rblx-loom) for a companion verification plugin.
 
+### Studio Companion Plugin (Optional)
+
+Core RblxMCP requires no Studio plugin. For Studio-plugin-only capabilities (`breakpoints`, `script_profiler`, `micro_profiler`, and `multiplayer_playtest` across `server` and `client-*` peers), install the bundled pure-Luau `RblxMCP Companion` plugin:
+
+```powershell
+rblx-mcp-server companion install
+rblx-mcp-server mcp --tools core,companion
+```
+
+Restart Roblox Studio after installing (and allow `localhost` HTTP requests if Studio prompts). The **RblxMCP Companion** DockWidget in the **Plugins** tab shows live connection status, tool readiness, recent activity, and lets you configure the localhost `Bridge Port` (default `58742`). Remove it anytime with `rblx-mcp-server companion uninstall`.
+
 ## Tests
 
 ```powershell
@@ -208,12 +220,12 @@ python -m unittest discover -s tests -v
 ## Layout
 
 ```
-assets/               RblxMCP brand logo SVGs (dark & light mode README)
-src/rblx_mcp_server/   MCP server, client, session, services, Rojo sync, CLI
+assets/               RblxMCP brand logos, feature tags, and Studio plugin icon SVG
+src/rblx_mcp_server/   MCP server, client, session, services, Rojo sync, companion, CLI
 plugins/host/         plugin discovery, config, and roblox-plugins CLI
 examples/             read-only and opt-in mutating samples
 docs/                 architecture, playbook, tool catalog, limits, evidence, sources
-tests/                framing, parsers, session, MCP server, plugin host
+tests/                framing, parsers, session, MCP server, companion, plugin host
 .github/workflows/    CI on Windows and macOS (Python 3.11–3.13)
 ```
 
