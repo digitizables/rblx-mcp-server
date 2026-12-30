@@ -2,6 +2,8 @@
 __pycache__/
 *.pyc
 .studio-adapter/
+.rblx-mcp-server/
+build/
 dist/
 *.egg-info/
 .pytest_cache/
@@ -11,3 +13,4 @@ dist/
 htmlcov/
 .env
 .grok/
+.DS_Store
