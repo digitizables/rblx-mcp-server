@@ -104,6 +104,8 @@ class CaptureService:
         entries: list[dict[str, Any]] = []
         try:
             for item in devices:
+                dev_id: str | None
+                orientation: str | None
                 if isinstance(item, str):
                     dev_id, orientation = item, None
                 else:
