@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import threading
 import time
 import uuid
@@ -56,7 +57,9 @@ class CompanionBridge:
         self._peers: dict[str, PeerSession] = {}
         self._pending: dict[str, tuple[threading.Event, dict[str, Any]]] = {}
         self._server: ThreadingHTTPServer | None = None
+        self._server_v6: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
+        self._thread_v6: threading.Thread | None = None
 
     @property
     def port(self) -> int:
@@ -118,6 +121,9 @@ class CompanionBridge:
                 allow_reuse_address = True
                 daemon_threads = True
 
+            class _ServerV6(_Server):
+                address_family = socket.AF_INET6
+
             self._server = _Server((self.host, self._requested_port), _Handler)
             self._thread = threading.Thread(
                 target=self._server.serve_forever,
@@ -125,11 +131,29 @@ class CompanionBridge:
                 daemon=True,
             )
             self._thread.start()
+            if self.host in ("127.0.0.1", "localhost") and socket.has_ipv6:
+                try:
+                    self._server_v6 = _ServerV6(("::1", self.port), _Handler)
+                    self._thread_v6 = threading.Thread(
+                        target=self._server_v6.serve_forever,
+                        name="rblxmcp-companion-bridge-v6",
+                        daemon=True,
+                    )
+                    self._thread_v6.start()
+                except OSError:
+                    self._server_v6 = None
+                    self._thread_v6 = None
 
     def stop(self) -> None:
         with self._lock:
             srv = self._server
+            srv6 = self._server_v6
+            thr = self._thread
+            thr6 = self._thread_v6
             self._server = None
+            self._server_v6 = None
+            self._thread = None
+            self._thread_v6 = None
             peers = list(self._peers.values())
             self._peers.clear()
         for peer in peers:
@@ -138,6 +162,13 @@ class CompanionBridge:
         if srv is not None:
             srv.shutdown()
             srv.server_close()
+        if srv6 is not None:
+            srv6.shutdown()
+            srv6.server_close()
+        if thr is not None:
+            thr.join(timeout=2.0)
+        if thr6 is not None:
+            thr6.join(timeout=2.0)
 
     def _prune_locked(self) -> None:
         now = time.monotonic()

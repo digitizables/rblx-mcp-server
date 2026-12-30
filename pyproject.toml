@@ -40,7 +40,7 @@ rblxmcp = "rblx_mcp_server.__main__:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-rblx_mcp_server = ["py.typed", "companion/*.lua"]
+rblx_mcp_server = ["py.typed", "companion/*.lua", "companion/*.png"]
 
 [tool.ruff]
 line-length = 110

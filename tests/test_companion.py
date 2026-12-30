@@ -39,11 +39,15 @@ def _http_post(url: str, body: dict) -> dict:
 class CompanionInstallerTests(unittest.TestCase):
     def test_install_status_and_uninstall_round_trip(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            res = install_companion_plugin(tmp, port=59001)
+            res = install_companion_plugin(tmp, port=59001, icon_asset_id="rbxassetid://123456")
             self.assertTrue(res["installed"])
             dest = Path(res["path"])
             self.assertTrue(dest.is_file())
-            self.assertIn("local DEFAULT_PORT = 59001", dest.read_text(encoding="utf-8"))
+            installed_lua = dest.read_text(encoding="utf-8")
+            self.assertIn("local DEFAULT_PORT = 59001", installed_lua)
+            self.assertIn('local DEFAULT_ICON_ASSET_ID = "123456"', installed_lua)
+            self.assertIn("CreateDockWidgetPluginGui", installed_lua)
+            self.assertTrue((Path(res["path"]).parent.exists()))
 
             status = companion_plugin_status(tmp)
             self.assertTrue(status["installed"])

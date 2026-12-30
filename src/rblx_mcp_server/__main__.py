@@ -63,6 +63,7 @@ def main(argv: list[str] | None = None) -> int:
     comp.add_argument("action", choices=("install", "uninstall", "status"), help="Plugin management action.")
     comp.add_argument("--dir", dest="plugins_dir", help="Override Roblox Studio's Plugins directory.")
     comp.add_argument("--port", type=int, default=58742, help="Local HTTP bridge port (default: 58742).")
+    comp.add_argument("--icon-asset-id", help="Optional Roblox asset ID for the Studio toolbar button icon.")
     setup = sub.add_parser("setup", help="Print MCP client configuration for a host (no Studio connection).")
     setup.add_argument(
         "host",
@@ -86,7 +87,7 @@ def main(argv: list[str] | None = None) -> int:
         )
 
         if args.action == "install":
-            out = install_companion_plugin(args.plugins_dir, port=args.port)
+            out = install_companion_plugin(args.plugins_dir, port=args.port, icon_asset_id=args.icon_asset_id)
         elif args.action == "uninstall":
             out = uninstall_companion_plugin(args.plugins_dir)
         else:

@@ -66,7 +66,7 @@ CLI commands:
 | `steps` | Prints the recommended agent loop. Does not connect. |
 | `mcp [--tools GROUPS] [--studio-name NAME] [--read-only] [--compact] [--defer-tools]` | Serves RblxMCP's tools, resources, and prompts over stdio. |
 | `setup <host> [--tools GROUPS] [--read-only] [--compact] [--defer-tools]` | Prints ready-to-paste MCP client configuration for `claude-code`, `grok-build`, `antigravity`, or `codex`. |
-| `companion <install\|uninstall\|status> [--dir PATH] [--port PORT]` | Installs, removes, or checks the optional `RblxMCPCompanion.server.lua` Studio plugin. |
+| `companion <install\|uninstall\|status> [--dir PATH] [--port PORT]` | Installs, removes, or checks the optional `RblxMCP Companion.server.lua` Studio plugin. |
 | `headless [--place-id ID \| --file PATH]` | Launches Headless Roblox Studio (`--headless`, Early Access) in the background. |
 
 ## Use it as an MCP server

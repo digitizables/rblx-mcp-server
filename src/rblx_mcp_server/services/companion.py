@@ -154,6 +154,19 @@ class CompanionService:
                     json.dumps(res["summary"], indent=2),
                     encoding="utf-8",
                 )
+        elif isinstance(res.get("summary"), dict):
+            if output_path:
+                dest = Path(output_path)
+            else:
+                stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+                dest = self.session.context.artifacts / "micro-profiler" / f"{target}-{stamp}.json"
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_text(json.dumps(res["summary"], indent=2), encoding="utf-8")
+            dest.with_suffix(".summary.json").write_text(
+                json.dumps(res["summary"], indent=2),
+                encoding="utf-8",
+            )
+            res["capture_path"] = str(dest)
         return res
 
     def multiplayer(
