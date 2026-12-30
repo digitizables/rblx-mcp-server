@@ -43,14 +43,43 @@ def main(argv: list[str] | None = None) -> int:
     mcp.add_argument(
         "--tools",
         default=os.environ.get("RBLXMCP_TOOLS", "core"),
-        help="Comma-separated tool groups: core, cloud, assets, input, places, plugins, or all (default: core).",
+        help=(
+            "Comma-separated tool groups: core, cloud, assets, input, places, plugins, "
+            "diagnostics, simulation, serialization, or all (default: core)."
+        ),
     )
     mcp.add_argument("--studio-name", help="Auto-select the Studio whose name contains this text.")
+    mcp.add_argument("--read-only", action="store_true", help="Expose and permit read-only tools only.")
+    mcp.add_argument("--compact", action="store_true", help="Omit duplicate structuredContent and compact JSON text.")
+    mcp.add_argument(
+        "--defer-tools",
+        action="store_true",
+        help="Advertise essential tools plus load_tool for progressive schema loading.",
+    )
+    setup = sub.add_parser("setup", help="Print MCP client configuration for a host (no Studio connection).")
+    setup.add_argument(
+        "host",
+        choices=("claude-code", "grok-build", "antigravity", "codex"),
+        help="Target MCP host.",
+    )
+    setup.add_argument("--tools", default="core", help="Tool groups to enable (default: core).")
+    setup.add_argument("--read-only", action="store_true", help="Add --read-only to the MCP server args.")
+    setup.add_argument("--compact", action="store_true", help="Add --compact to the MCP server args.")
+    setup.add_argument("--defer-tools", action="store_true", help="Add --defer-tools to the MCP server args.")
     headless = sub.add_parser("headless", help="Launch Roblox Studio in headless mode (Early Access).")
     headless_target = headless.add_mutually_exclusive_group()
     headless_target.add_argument("--place-id", type=int, help="Roblox place ID to open.")
     headless_target.add_argument("--file", dest="file_path", help="Local .rbxl or .rbxlx file path to open.")
     args = parser.parse_args(argv)
+    if args.command == "setup":
+        print(_render_host_config(
+            args.host,
+            tools=args.tools,
+            read_only=bool(args.read_only),
+            compact=bool(args.compact),
+            defer_tools=bool(args.defer_tools),
+        ))
+        return 0
     if args.command == "headless":
         from rblx_mcp_server.transport import headless_command, launch_headless
 
@@ -63,7 +92,12 @@ def main(argv: list[str] | None = None) -> int:
             os.environ["RBLXMCP_STUDIO_NAME"] = args.studio_name
         from rblx_mcp_server.mcp_server import main as serve_mcp
 
-        return serve_mcp(groups=args.tools)
+        return serve_mcp(
+            groups=args.tools,
+            read_only=bool(args.read_only),
+            compact=bool(args.compact),
+            defer_tools=bool(args.defer_tools),
+        )
     if args.command in {None, "steps"}:
         print("\n".join(f"{index}. {step}" for index, step in enumerate(recommended_steps(), start=1)))
         return 0
@@ -112,6 +146,34 @@ def _doctor(agent, *, as_json: bool = False, strict: bool = False) -> int:
     if strict and (missing or extra):
         return 1
     return 0
+
+
+def _render_host_config(
+    host: str,
+    *,
+    tools: str = "core",
+    read_only: bool = False,
+    compact: bool = False,
+    defer_tools: bool = False,
+) -> str:
+    mcp_args = ["mcp", "--tools", tools]
+    if read_only:
+        mcp_args.append("--read-only")
+    if compact:
+        mcp_args.append("--compact")
+    if defer_tools:
+        mcp_args.append("--defer-tools")
+    if host == "codex":
+        arg_lines = ", ".join(json.dumps(item) for item in mcp_args)
+        return (
+            "[mcp_servers.rblxmcp]\n"
+            'command = "rblx-mcp-server"\n'
+            f"args = [{arg_lines}]\n"
+        )
+    server_entry = {"command": "rblx-mcp-server", "args": mcp_args}
+    if host == "claude-code":
+        return json.dumps({"mcpServers": {"rblxmcp": server_entry}}, indent=2)
+    return json.dumps({"mcpServers": {"rblxmcp": server_entry}}, indent=2)
 
 
 if __name__ == "__main__":

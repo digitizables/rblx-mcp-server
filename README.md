@@ -64,7 +64,8 @@ CLI commands:
 | `tree --path Workspace --depth 2` | Prints one shallow page of the tree. Read-only. |
 | `catalog` | Prints the static tool catalog. Does not connect. |
 | `steps` | Prints the recommended agent loop. Does not connect. |
-| `mcp [--tools GROUPS] [--studio-name NAME]` | Serves RblxMCP's tools, resources, and prompts over stdio. |
+| `mcp [--tools GROUPS] [--studio-name NAME] [--read-only] [--compact] [--defer-tools]` | Serves RblxMCP's tools, resources, and prompts over stdio. |
+| `setup <host> [--tools GROUPS] [--read-only] [--compact] [--defer-tools]` | Prints ready-to-paste MCP client configuration for `claude-code`, `grok-build`, `antigravity`, or `codex`. |
 | `headless [--place-id ID \| --file PATH]` | Launches Headless Roblox Studio (`--headless`, Early Access) in the background. |
 
 ## Use it as an MCP server
@@ -106,12 +107,12 @@ Enable optional tool groups with `--tools` (`--tools all` enables every group, o
 | Tool | Purpose |
 | --- | --- |
 | `studio_status`, `select_studio` | List open Studio windows, play mode, tool coverage, and switch active window |
-| `tree`, `inspect`, `scene_query` | Read the instance tree (`overview=true` for focus services), inspect properties, or query descendants with 3D spatial bounds & GUI layout telemetry |
-| `script_read`, `script_search` | Read scripts (line-numbered by default); fuzzy name find or source grep (with Luau pattern escaping) |
-| `script_write`, `script_replace` | Write scripts (`run_context`) or apply single/atomic multi-hunk patches with compact unified diffs; stops a running playtest first |
-| `apply_instances`, `destroy` | Undo-wrapped, yielding instance creation/updates (properties, attributes, tags, nested `children`) and safe delete |
+| `tree`, `inspect`, `scene_query` | Read the instance tree (`overview=true` for focus services), inspect properties, query descendants with 3D spatial bounds & GUI layout telemetry, or run `audit=true` / `snapshot` / `diff_snapshot` |
+| `script_read`, `script_search` | Read scripts (line-numbered by default, or `return_json=true` for SHA-256 `revision`); fuzzy name find or source grep |
+| `script_write`, `script_replace` | Write scripts (`run_context`, `expected_revision` optimistic lock, deprecated-API lint warnings) or patch single/multi-hunk/cross-script (`bulk=true`, `dry_run`) edits |
+| `apply_instances`, `destroy` | Undo-wrapped, yielding instance creation/updates (properties, attributes, tags, nested `children`), optional `operation_id` idempotency, and safe delete |
 | `luau` | Run Luau with main-thread yield-risk protection, optional `return_json`, `timeout` (up to 900s), and optional `undo_name` |
-| `playtest`, `play`, `console`, `screenshot` | Playtest with interactive `steps`, probes & evidence JSON, manual play toggle, anchored Output delta, auto-framed `focus_path` or raw viewport capture |
+| `playtest`, `play`, `console`, `screenshot` | Playtest with interactive `steps` (including `wait_until`), `network_profile`, `device_matrix`, probes & evidence JSON, manual play toggle, anchored Output delta, auto-framed `focus_path` or raw viewport capture |
 | `roblox_guidance` | `best_practices`, `list_skills`, `get_skill`, `docs_search`, `docs_read`, `latest_features` |
 | `rojo_sync` | Incremental Rojo script sync (`project_file`, `dry_run`, `prune`, `force`) |
 | `studio_call` | Raw escape hatch for any advertised Studio MCP tool |
@@ -119,11 +120,20 @@ Enable optional tool groups with `--tools` (`--tools all` enables every group, o
 
 ### Optional tool groups
 
-- **`cloud`**: `open_cloud` (`invoke` with optional `body_encoding="multipart"` and `files`, `get_permissions`, `request_permission_change` with single/batch `changes` and `http_domains`, with high-risk scope/DELETE/publish guard and WAF 403 handling)
-- **`assets`**: `asset_search` (live `priceFilter`/`minPriceCents`/`maxPriceCents`/group/tag/facet filters), `asset_insert`, `asset_generate` (`material`, `mesh`, `procedural_model`, `texture`, `scene`, `avatar` async with `wait_job` polling, plus `animation` and `animation_from_video` in Edit mode)
+- **`cloud`**: `open_cloud` (`invoke` with optional `body_encoding="multipart"` and `files`, `get_permissions`, `request_permission_change` with single/batch `changes` and `http_domains`, plus typed `experience` and `monetization` helpers with `confirm=true` and `allow_high_risk` guards)
+- **`assets`**: `asset_search` (live `priceFilter`/`minPriceCents`/`maxPriceCents`/group/tag/facet filters), `asset_preview` (unparented hierarchy & script/`PackageLink` risk scan), `asset_insert` (with `sanitize=true` script/`PackageLink` stripping), `asset_generate` (`material`, `mesh`, `procedural_model`, `texture`, `scene`, `avatar` async with `wait_job` polling, plus `animation` and `animation_from_video` in Edit mode)
+- **`diagnostics`**: `memory_breakdown` (`Enum.DeveloperMemoryTag` per peer), `scene_analysis` (`SceneAnalysisService` cost breakdown), `spatial_audit` (floating unanchored parts, coincident/Z-fighting parts, empty `MeshPart`s, GUI issues), `place_diff` (`snapshot` / `diff`)
+- **`simulation`**: `network_sim` (`NetworkSettings` delay, jitter, and packet-loss simulation), `device_sim` (`StudioDeviceSimulatorService` presets), `device_matrix` (up to 6 multi-resolution comparison screenshots with automatic restore)
+- **`serialization`**: `export_rbxm` and `import_rbxm` (local file, HTTP(S) URL, or base64 `.rbxm` models via `SerializationService` + Studio undo)
 - **`input`**: `input_sim` (`press`, `type_text`, `click`, `move_to`, `scroll`, `walk_to`, `list_plugin_guis`, `capture_plugin_gui` — supports `plugin_gui_id` in Edit or Play mode)
 - **`places`**: `place_manage` (`list`, `open`, `close`, `save`, `launch_headless` — `close`, `save`, and `launch_headless` require `confirm=true`)
 - **`plugins`**: dynamically exposes installed `roblox_studio_plugin_host` plugins as `plugin_<id>_<command>`
+
+### Token & safety flags
+
+- `--read-only` (`RBLXMCP_READ_ONLY=1`): exposes and permits read-only tools only.
+- `--compact` (`RBLXMCP_COMPACT=1`): omits duplicate `structuredContent` and compacts JSON text blocks.
+- `--defer-tools` (`RBLXMCP_DEFER_TOOLS=1`): advertises essential tools plus `load_tool` for progressive schema loading (`notifications/tools/list_changed`).
 
 ### Resources & Prompts
 

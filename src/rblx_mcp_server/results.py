@@ -7,8 +7,15 @@ caller still has the original text.
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field, is_dataclass
+import hashlib
 from pathlib import Path
 from typing import Any
+
+
+def script_revision(source: str) -> str:
+    """Return a short deterministic revision hash for LF-normalized script source."""
+    normalized = source.replace("\r\n", "\n").replace("\r", "\n")
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:12]
 
 
 @dataclass
@@ -105,6 +112,11 @@ class ScriptDocument:
     source: str
     numbered: bool
     raw_text: str
+    revision: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.revision:
+            self.revision = script_revision(self.source)
 
     def numbered_source(self, start: int = 1) -> str:
         lines = self.source.splitlines()
@@ -175,6 +187,8 @@ class ScriptWriteResult:
     class_name: str | None
     note: str = ""
     diff: str = ""
+    revision: str = ""
+    warnings: list[str] = field(default_factory=list)
 
 
 def plain(value: Any) -> Any:

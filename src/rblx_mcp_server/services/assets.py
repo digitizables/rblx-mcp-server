@@ -30,7 +30,67 @@ class AssetService:
         result = self.session.call("search_asset", arguments)
         return extract_json(result.text) if extract_json(result.text) is not None else result.text
 
-    def insert(self, asset_id: str, *, name: str | None = None, asset_type: str | None = None, parent: str | None = None) -> str:
+    def preview(
+        self,
+        asset_id: str | int,
+        *,
+        strip_scripts: bool = True,
+        strip_package_links: bool = True,
+    ) -> dict[str, Any]:
+        """Inspect an asset's hierarchy and executable script/PackageLink risks without parenting it."""
+        from rblx_mcp_server.luau_gen import asset_sanitize_program
+        from rblx_mcp_server.services.luau import LuauService
+
+        try:
+            numeric_id = int(str(asset_id).strip())
+        except ValueError as exc:
+            raise EditError(f"asset_id must be numeric for preview, got {asset_id!r}") from exc
+        code = asset_sanitize_program(
+            numeric_id,
+            preview_only=True,
+            strip_scripts=strip_scripts,
+            strip_package_links=strip_package_links,
+            undo_name=None,
+        )
+        payload = LuauService(self.session).run_json(code, datamodel="Edit", allow_unyielding=True)
+        if not isinstance(payload, dict) or payload.get("ok") is False:
+            raise EditError(str(payload.get("error") if isinstance(payload, dict) else payload))
+        return payload
+
+    def insert(
+        self,
+        asset_id: str,
+        *,
+        name: str | None = None,
+        asset_type: str | None = None,
+        parent: str | None = None,
+        sanitize: bool = False,
+        strip_scripts: bool = True,
+        strip_package_links: bool = True,
+    ) -> str:
+        if sanitize:
+            from rblx_mcp_server.luau_gen import asset_sanitize_program
+            from rblx_mcp_server.paths import tree_path
+            from rblx_mcp_server.services.luau import LuauService
+            import json
+
+            try:
+                numeric_id = int(str(asset_id).strip())
+            except ValueError as exc:
+                raise EditError(f"asset_id must be numeric when sanitize=True, got {asset_id!r}") from exc
+            target_parent = tree_path(parent) or "Workspace"
+            code = asset_sanitize_program(
+                numeric_id,
+                parent_path=target_parent,
+                name=name,
+                preview_only=False,
+                strip_scripts=strip_scripts,
+                strip_package_links=strip_package_links,
+            )
+            payload = LuauService(self.session).run_json(code, datamodel="Edit", allow_unyielding=True)
+            if not isinstance(payload, dict) or payload.get("ok") is False:
+                raise EditError(str(payload.get("error") if isinstance(payload, dict) else payload))
+            return json.dumps(payload, indent=2)
         result = self.session.call(
             "insert_asset",
             {

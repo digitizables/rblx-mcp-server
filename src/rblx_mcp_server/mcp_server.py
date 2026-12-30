@@ -1,18 +1,21 @@
 """RblxMCP: enhanced MCP server over stdio for Roblox Studio.
 
 Turns Studio's built-in MCP server into a higher-leverage, safer tool surface
-for MCP hosts (Claude Code, Cursor, Antigravity, custom agents):
+for MCP hosts (Claude Code, Grok Build, Antigravity, custom agents):
 
     python -m rblx_mcp_server mcp
-    rblxmcp mcp --tools core,cloud,assets
+    rblxmcp mcp --tools core,cloud,assets,diagnostics,simulation,serialization
 
 Features over raw Studio MCP:
 - Curated core toolset (20 tools) plus opt-in groups (cloud, assets, input,
-  places, plugins) instead of dumping ~50 low-level schemas into context.
+  places, plugins, diagnostics, simulation, serialization).
+- Token-saving & safety server flags: --read-only, --compact, and --defer-tools.
 - Multi-window studio_status + select_studio (no deadlock when 2+ windows are open).
-- Automatic ChangeHistoryService undo waypoints for instance batches and deletes.
-- Spatial & UI layout scene_query plus auto-framed focus_path screenshots.
-- Structured playtest evidence records with interactive steps and Server/Client probes.
+- Automatic ChangeHistoryService undo waypoints, operation_id idempotency, and place_diff.
+- Spatial & UI layout scene_query + spatial_audit + auto-framed focus_path screenshots.
+- Script revision locking (expected_revision), Luau deprecation warnings, and bulk find/replace.
+- Structured playtest evidence records with steps (including wait_until), probes,
+  network/device simulation, and FFmpeg video storyboards.
 - Fast incremental Rojo sync (skips unchanged scripts without extra RPCs).
 - Unified roblox_guidance (best practices, skills, docs search/read, latest features).
 - Full MCP annotations, structuredContent, progress notifications, resources, and prompts.
@@ -41,7 +44,32 @@ from rblx_mcp_server.results import plain
 
 PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 SERVER_NAME = "rblx-mcp-server"
-TOOL_GROUPS = ("core", "cloud", "assets", "input", "places", "plugins")
+TOOL_GROUPS = (
+    "core",
+    "cloud",
+    "assets",
+    "input",
+    "places",
+    "plugins",
+    "diagnostics",
+    "simulation",
+    "serialization",
+)
+_ESSENTIAL_TOOLS = frozenset({
+    "studio_status",
+    "select_studio",
+    "tree",
+    "inspect",
+    "scene_query",
+    "script_read",
+    "script_search",
+    "script_write",
+    "script_replace",
+    "apply_instances",
+    "playtest",
+    "screenshot",
+    "context_brief",
+})
 
 ENABLE_HINT = (
     "No Roblox Studio window is offering itself to MCP. In Studio: Assistant → … → "
@@ -263,9 +291,21 @@ _PLAYTEST_STEP_SCHEMA: dict[str, Any] = {
     "properties": {
         "action": {
             "type": "string",
-            "enum": ["wait", "luau", "walk_to", "press", "type_text", "click", "screenshot", "probe"],
+            "enum": [
+                "wait",
+                "wait_until",
+                "luau",
+                "walk_to",
+                "press",
+                "type_text",
+                "click",
+                "screenshot",
+                "probe",
+            ],
         },
         "seconds": _NUM,
+        "poll_ms": _NUM,
+        "timeout_s": _NUM,
         "code": _STR,
         "datamodel": {"type": "string", "enum": ["Server", "Client"]},
         "allow_unyielding": _BOOL,
@@ -389,6 +429,23 @@ def _inspect(agent: Any, args: dict[str, Any]) -> ToolOutput:
 
 
 def _scene_query(agent: Any, args: dict[str, Any]) -> ToolOutput:
+    root = args.get("root") or "Workspace"
+    datamodel = args.get("datamodel")
+    if args.get("snapshot"):
+        snap_kwargs: dict[str, Any] = {"root": root}
+        if datamodel:
+            snap_kwargs["datamodel"] = datamodel
+        return _json_output(agent.datamodel.snapshot(str(args["snapshot"]), **snap_kwargs))
+    if args.get("diff_snapshot"):
+        diff_kwargs: dict[str, Any] = {"root": args.get("root") or None}
+        if datamodel:
+            diff_kwargs["datamodel"] = datamodel
+        return _json_output(agent.datamodel.diff_snapshot(str(args["diff_snapshot"]), **diff_kwargs))
+    if args.get("audit"):
+        audit_kwargs: dict[str, Any] = {"limit": int(args.get("limit", 50))}
+        if datamodel:
+            audit_kwargs["datamodel"] = datamodel
+        return _json_output(agent.datamodel.spatial_audit(root, **audit_kwargs))
     kwargs: dict[str, Any] = {
         "class_name": args.get("class_name") or None,
         "tag": args.get("tag") or None,
@@ -397,9 +454,9 @@ def _scene_query(agent: Any, args: dict[str, Any]) -> ToolOutput:
         "include_spatial": bool(args.get("include_spatial", True)),
         "limit": int(args.get("limit", 50)),
     }
-    if args.get("datamodel"):
-        kwargs["datamodel"] = args["datamodel"]
-    result = agent.datamodel.query_scene(args.get("root") or "Workspace", **kwargs)
+    if datamodel:
+        kwargs["datamodel"] = datamodel
+    result = agent.datamodel.query_scene(root, **kwargs)
     return _json_output(result)
 
 
@@ -423,20 +480,34 @@ def _luau(agent: Any, args: dict[str, Any]) -> ToolOutput | list[dict[str, Any]]
     return _text(text or "(no output)")
 
 
-def _script_read(agent: Any, args: dict[str, Any]) -> list[dict[str, Any]]:
+def _script_read(agent: Any, args: dict[str, Any]) -> list[dict[str, Any]] | ToolOutput:
     start = args.get("start")
     end = args.get("end")
     kwargs: dict[str, Any] = {"start": start, "end": end}
     if args.get("datamodel"):
         kwargs["datamodel"] = args["datamodel"]
     document = agent.scripts.read(args["path"], **kwargs)
-    if args.get("line_numbers", True):
+    line_numbers = args.get("line_numbers", True)
+    if line_numbers:
         first_line = int(start) if start is not None else 1
         if hasattr(document, "numbered_source"):
-            return _text(document.numbered_source(start=first_line))
-        lines = str(document.source).splitlines()
-        return _text("\n".join(f"{idx}→{line}" for idx, line in enumerate(lines, start=first_line)) if lines else "")
-    return _text(document.source)
+            rendered = document.numbered_source(start=first_line)
+        else:
+            lines = str(document.source).splitlines()
+            rendered = "\n".join(f"{idx}→{line}" for idx, line in enumerate(lines, start=first_line)) if lines else ""
+    else:
+        rendered = document.source
+    if args.get("return_json"):
+        from rblx_mcp_server.results import script_revision
+
+        rev = getattr(document, "revision", "") or script_revision(str(document.source))
+        return _json_output({
+            "path": getattr(document, "path", args["path"]),
+            "revision": rev,
+            "line_count": len(str(document.source).splitlines()),
+            "source": rendered,
+        })
+    return _text(rendered)
 
 
 def _script_search(agent: Any, args: dict[str, Any]) -> list[dict[str, Any]]:
@@ -456,26 +527,55 @@ def _script_write(agent: Any, args: dict[str, Any]) -> ToolOutput:
     kwargs: dict[str, Any] = {"class_name": args.get("class_name") or "auto"}
     if args.get("run_context") is not None:
         kwargs["run_context"] = args["run_context"]
+    if args.get("expected_revision") is not None:
+        kwargs["expected_revision"] = args["expected_revision"]
     result = agent.scripts.write(args["path"], args["source"], **kwargs)
     return _json_output(plain(result))
 
 
 def _script_replace(agent: Any, args: dict[str, Any]) -> ToolOutput:
+    if args.get("bulk") or ("query" in args and "replace_with" in args):
+        query = args.get("query")
+        replace_with = args.get("replace_with")
+        if not query or replace_with is None:
+            raise ValueError("Bulk mode requires both 'query' and 'replace_with'.")
+        bulk_kwargs: dict[str, Any] = {
+            "root": args.get("root") or "game",
+            "literal": bool(args.get("literal", True)),
+            "dry_run": bool(args.get("dry_run", True)),
+            "limit": int(args.get("limit", 50)),
+        }
+        if "undo_name" in args:
+            bulk_kwargs["undo_name"] = args["undo_name"] or None
+        return _json_output(agent.scripts.find_and_replace(query, replace_with, **bulk_kwargs))
+    if not args.get("path"):
+        raise ValueError("path is required unless using bulk query/replace_with mode.")
+    expected_rev = args.get("expected_revision")
     edits = args.get("edits")
     if edits is not None:
         if not isinstance(edits, list):
             raise ValueError("edits must be an array of {old, new, replace_all?} objects.")
-        result = agent.scripts.multi_replace(args["path"], edits)
+        kw: dict[str, Any] = {}
+        if expected_rev is not None:
+            kw["expected_revision"] = expected_rev
+        result = agent.scripts.multi_replace(args["path"], edits, **kw)
         return _json_output(plain(result))
     if "old" not in args or "new" not in args:
-        raise ValueError("Pass either 'edits' or both 'old' and 'new'.")
-    result = agent.scripts.replace(
-        args["path"], args["old"], args["new"], replace_all=bool(args.get("replace_all"))
-    )
+        raise ValueError("Pass either 'edits', both 'old' and 'new', or bulk 'query' and 'replace_with'.")
+    kw = {"replace_all": bool(args.get("replace_all"))}
+    if expected_rev is not None:
+        kw["expected_revision"] = expected_rev
+    result = agent.scripts.replace(args["path"], args["old"], args["new"], **kw)
     return _json_output(plain(result))
 
 
 def _apply(agent: Any, args: dict[str, Any]) -> ToolOutput:
+    op_id = args.get("operation_id")
+    ctx = getattr(agent, "context", None)
+    if op_id and ctx is not None and hasattr(ctx, "cached_operation"):
+        hit, cached = ctx.cached_operation(f"apply:{op_id}")
+        if hit and isinstance(cached, dict):
+            return _json_output({**cached, "replayed": True})
     kwargs: dict[str, Any] = {
         "chunk_size": int(args.get("chunk_size", 50)),
         "datamodel": args.get("datamodel"),
@@ -483,14 +583,26 @@ def _apply(agent: Any, args: dict[str, Any]) -> ToolOutput:
     if "undo_name" in args:
         kwargs["undo_name"] = args["undo_name"] or None
     made = agent.datamodel.apply(args["instances"], **kwargs)
-    return _json_output({"created_or_updated": made})
+    payload = {"created_or_updated": made}
+    if op_id and ctx is not None and hasattr(ctx, "remember_operation"):
+        ctx.remember_operation(f"apply:{op_id}", payload)
+    return _json_output(payload)
 
 
 def _destroy(agent: Any, args: dict[str, Any]) -> ToolOutput:
+    op_id = args.get("operation_id")
+    ctx = getattr(agent, "context", None)
+    if op_id and ctx is not None and hasattr(ctx, "cached_operation"):
+        hit, cached = ctx.cached_operation(f"destroy:{op_id}")
+        if hit and isinstance(cached, dict):
+            return _json_output({**cached, "replayed": True})
     kwargs: dict[str, Any] = {"datamodel": args.get("datamodel")}
     if "undo_name" in args:
         kwargs["undo_name"] = args["undo_name"] or None
-    return _json_output({"destroyed": agent.datamodel.destroy(args["path"], **kwargs)})
+    payload = {"destroyed": agent.datamodel.destroy(args["path"], **kwargs)}
+    if op_id and ctx is not None and hasattr(ctx, "remember_operation"):
+        ctx.remember_operation(f"destroy:{op_id}", payload)
+    return _json_output(payload)
 
 
 def _playtest(agent: Any, args: dict[str, Any]) -> ToolOutput:
@@ -509,6 +621,10 @@ def _playtest(agent: Any, args: dict[str, Any]) -> ToolOutput:
     }
     if args.get("steps"):
         run_kwargs["steps"] = args["steps"]
+    if args.get("network_profile") is not None:
+        run_kwargs["network_profile"] = args["network_profile"]
+    if args.get("device_matrix"):
+        run_kwargs["device_matrix"] = args["device_matrix"]
     report = agent.playtest.run(**run_kwargs)
     _emit_progress(2, 3, "Building evidence record")
     record = evidence_record(report, studio_id=getattr(agent.session, "studio_id", None))
@@ -677,6 +793,39 @@ def _open_cloud(agent: Any, args: dict[str, Any]) -> ToolOutput:
         if args.get("files") is not None:
             invoke_kwargs["files"] = args["files"]
         return _json_output(agent.cloud.invoke(method, endpoint, **invoke_kwargs))
+    if action == "experience":
+        sub = args.get("experience_action") or ("update" if args.get("updates") else "get")
+        uid = args.get("universe_id")
+        if uid is None:
+            raise ValueError("universe_id is required for action='experience'")
+        if sub == "update" and not args.get("confirm"):
+            raise ValueError("Updating experience metadata requires confirm=true.")
+        return _json_output(
+            agent.cloud.experience(
+                sub,
+                int(uid),
+                place_id=args.get("place_id"),
+                updates=args.get("updates"),
+                allow_high_risk=bool(args.get("allow_high_risk", False)),
+            )
+        )
+    if action == "monetization":
+        sub = args.get("monetization_action") or "list"
+        uid = args.get("universe_id")
+        if uid is None:
+            raise ValueError("universe_id is required for action='monetization'")
+        if sub in {"create", "update"} and not args.get("confirm"):
+            raise ValueError(f"monetization {sub} requires confirm=true.")
+        return _json_output(
+            agent.cloud.monetization(
+                sub,
+                int(uid),
+                kind=args.get("kind") or "developer_product",
+                item_id=args.get("item_id"),
+                fields=args.get("fields"),
+                allow_high_risk=bool(args.get("allow_high_risk", False)),
+            )
+        )
     raise ValueError(f"Unknown open_cloud action: {action!r}")
 
 
@@ -686,13 +835,28 @@ def _asset_search(agent: Any, args: dict[str, Any]) -> ToolOutput:
     return _json_output(result if isinstance(result, dict) else {"results": result})
 
 
-def _asset_insert(agent: Any, args: dict[str, Any]) -> list[dict[str, Any]]:
-    text = agent.assets.insert(
+def _asset_preview(agent: Any, args: dict[str, Any]) -> ToolOutput:
+    payload = agent.assets.preview(
         args["asset_id"],
-        name=args.get("name"),
-        asset_type=args.get("asset_type"),
-        parent=args.get("parent"),
+        strip_scripts=bool(args.get("strip_scripts", True)),
+        strip_package_links=bool(args.get("strip_package_links", True)),
     )
+    return _json_output(payload)
+
+
+def _asset_insert(agent: Any, args: dict[str, Any]) -> list[dict[str, Any]]:
+    kwargs: dict[str, Any] = {
+        "name": args.get("name"),
+        "asset_type": args.get("asset_type"),
+        "parent": args.get("parent"),
+    }
+    if args.get("sanitize"):
+        kwargs["sanitize"] = True
+        if "strip_scripts" in args:
+            kwargs["strip_scripts"] = bool(args["strip_scripts"])
+        if "strip_package_links" in args:
+            kwargs["strip_package_links"] = bool(args["strip_package_links"])
+    text = agent.assets.insert(args["asset_id"], **kwargs)
     return _text(text)
 
 
@@ -928,6 +1092,138 @@ def _place_manage(agent: Any, args: dict[str, Any]) -> ToolOutput:
     raise ValueError(f"Unknown place_manage action: {action!r}")
 
 
+def _memory_breakdown(agent: Any, args: dict[str, Any]) -> ToolOutput:
+    return _json_output(
+        agent.datamodel.memory_breakdown(tags=args.get("tags") or None, datamodel=args.get("datamodel"))
+    )
+
+
+def _scene_analysis(agent: Any, args: dict[str, Any]) -> ToolOutput:
+    return _json_output(
+        agent.datamodel.scene_analysis(
+            mode=args.get("mode") or "all",
+            top_n=int(args.get("top_n", 10)),
+            datamodel=args.get("datamodel"),
+        )
+    )
+
+
+def _spatial_audit(agent: Any, args: dict[str, Any]) -> ToolOutput:
+    return _json_output(
+        agent.datamodel.spatial_audit(
+            args.get("root") or "Workspace",
+            limit=int(args.get("limit", 50)),
+            datamodel=args.get("datamodel"),
+        )
+    )
+
+
+def _place_diff(agent: Any, args: dict[str, Any]) -> ToolOutput:
+    action = args.get("action") or "diff"
+    label = args.get("label") or "default"
+    if action == "snapshot":
+        return _json_output(
+            agent.datamodel.snapshot(
+                label,
+                root=args.get("root") or "Workspace",
+                max_depth=int(args.get("max_depth", 4)),
+                max_nodes=int(args.get("max_nodes", 500)),
+                datamodel=args.get("datamodel"),
+            )
+        )
+    if action == "diff":
+        return _json_output(
+            agent.datamodel.diff_snapshot(
+                label,
+                root=args.get("root") or None,
+                max_depth=int(args.get("max_depth", 4)),
+                max_nodes=int(args.get("max_nodes", 500)),
+                datamodel=args.get("datamodel"),
+                update_baseline=bool(args.get("update_baseline", False)),
+            )
+        )
+    raise ValueError(f"Unknown place_diff action: {action!r}")
+
+
+def _network_sim(agent: Any, args: dict[str, Any]) -> ToolOutput:
+    from rblx_mcp_server.errors import ToolFailed
+    from rblx_mcp_server.luau_gen import network_sim_program
+
+    action = args.get("action") or "get"
+    code = network_sim_program(
+        action,
+        inbound_delay_ms=float(args.get("inbound_delay_ms", 0)),
+        outbound_delay_ms=float(args.get("outbound_delay_ms", 0)),
+        inbound_jitter_ms=float(args.get("inbound_jitter_ms", 0)),
+        outbound_jitter_ms=float(args.get("outbound_jitter_ms", 0)),
+        inbound_loss_pct=float(args.get("inbound_loss_pct", 0)),
+        outbound_loss_pct=float(args.get("outbound_loss_pct", 0)),
+    )
+    payload = agent.luau.run_json(code, datamodel=args.get("datamodel") or "Edit", allow_unyielding=True)
+    if not isinstance(payload, dict) or payload.get("ok") is False:
+        raise ToolFailed("execute_luau", str(payload))
+    return _json_output(payload)
+
+
+def _device_sim(agent: Any, args: dict[str, Any]) -> ToolOutput:
+    from rblx_mcp_server.errors import ToolFailed
+    from rblx_mcp_server.luau_gen import device_sim_program
+
+    action = args.get("action") or "get"
+    code = device_sim_program(
+        action,
+        device_id=args.get("device_id") or None,
+        orientation=args.get("orientation") or None,
+    )
+    payload = agent.luau.run_json(code, datamodel=args.get("datamodel") or "Edit", allow_unyielding=True)
+    if not isinstance(payload, dict) or payload.get("ok") is False:
+        raise ToolFailed("execute_luau", str(payload))
+    return _json_output(payload)
+
+
+def _device_matrix(agent: Any, args: dict[str, Any]) -> ToolOutput:
+    rows = agent.capture.device_matrix(
+        args["devices"],
+        datamodel=args.get("datamodel") or None,
+        restore=bool(args.get("restore", True)),
+    )
+    shots: list[str] = []
+    for row in rows:
+        shots.extend(row.get("screenshots") or [])
+    return _json_output({"captures": rows}, extra_blocks=_images(shots))
+
+
+def _export_rbxm(agent: Any, args: dict[str, Any]) -> ToolOutput:
+    return _json_output(
+        agent.datamodel.export_rbxm(
+            args["instance_paths"],
+            args["output_path"],
+            datamodel=args.get("datamodel") or None,
+        )
+    )
+
+
+def _import_rbxm(agent: Any, args: dict[str, Any]) -> ToolOutput:
+    op_id = args.get("operation_id")
+    ctx = getattr(agent, "context", None)
+    if op_id and ctx is not None and hasattr(ctx, "cached_operation"):
+        hit, cached = ctx.cached_operation(f"import_rbxm:{op_id}")
+        if hit and isinstance(cached, dict):
+            return _json_output({**cached, "replayed": True})
+    kwargs: dict[str, Any] = {
+        "file_path": args.get("file_path") or None,
+        "url": args.get("url") or None,
+        "data_b64": args.get("base64") or None,
+        "datamodel": args.get("datamodel") or None,
+    }
+    if "undo_name" in args:
+        kwargs["undo_name"] = args["undo_name"] or None
+    payload = agent.datamodel.import_rbxm(args["parent_path"], **kwargs)
+    if op_id and ctx is not None and hasattr(ctx, "remember_operation"):
+        ctx.remember_operation(f"import_rbxm:{op_id}", payload)
+    return _json_output(payload)
+
+
 def _build_core_tools() -> list[Tool]:
     return [
         Tool(
@@ -976,8 +1272,8 @@ def _build_core_tools() -> list[Tool]:
         Tool(
             "scene_query",
             "Query descendants under a root (default 'Workspace') by class_name, CollectionService tag, or "
-            "name_contains, returning spatial bounds/positions (BasePart/Model) and GUI layout "
-            "(AbsolutePosition, AbsoluteSize, off_screen, zero_size, Text) plus optional properties. Read-only.",
+            "name_contains, returning spatial bounds/positions and GUI layout telemetry. Or pass audit=true "
+            "for spatial/UI sanity checks, snapshot='label' to capture a tree fingerprint, or diff_snapshot='label'. Read-only.",
             _obj({
                 "root": _STR,
                 "class_name": _STR,
@@ -985,6 +1281,9 @@ def _build_core_tools() -> list[Tool]:
                 "name_contains": _STR,
                 "properties": _STRS,
                 "include_spatial": _BOOL,
+                "audit": _BOOL,
+                "snapshot": _STR,
+                "diff_snapshot": _STR,
                 "limit": _INT,
                 "datamodel": _DATAMODEL,
             }),
@@ -1010,13 +1309,14 @@ def _build_core_tools() -> list[Tool]:
         ),
         Tool(
             "script_read",
-            "Read a script (line-numbered by default; set line_numbers=false for raw source). "
-            "Path like 'game.ServerScriptService.Main'. Read-only.",
+            "Read a script (line-numbered by default; set line_numbers=false for raw source, or return_json=true "
+            "to include its SHA-256 revision hash). Path like 'game.ServerScriptService.Main'. Read-only.",
             _obj({
                 "path": _STR,
                 "start": _INT,
                 "end": _INT,
                 "line_numbers": _BOOL,
+                "return_json": _BOOL,
                 "datamodel": _DATAMODEL,
             }, ["path"]),
             _script_read,
@@ -1040,42 +1340,53 @@ def _build_core_tools() -> list[Tool]:
         Tool(
             "script_write",
             "Create a script or replace its whole source. Stops a running playtest first. "
-            "class_name: Script, LocalScript, ModuleScript, or auto. Optional run_context sets Script.RunContext.",
+            "class_name: Script, LocalScript, ModuleScript, or auto. Optional run_context and expected_revision.",
             _obj({
                 "path": _STR,
                 "source": _STR,
                 "class_name": {"type": "string", "enum": ["Script", "LocalScript", "ModuleScript", "auto"]},
                 "run_context": {"type": "string", "enum": ["Legacy", "Server", "Client"]},
+                "expected_revision": _STR,
             }, ["path", "source"]),
             _script_write,
             destructive=True,
         ),
         Tool(
             "script_replace",
-            "Replace one exact snippet (old/new) or an atomic batch of snippets (edits) in a script; "
-            "refuses ambiguous matches.",
+            "Replace exact snippet(s) in one script (old/new or edits, with optional expected_revision) or run "
+            "cross-script find-and-replace (bulk=true with query, replace_with, dry_run=true by default).",
             _obj({
                 "path": _STR,
                 "old": _STR,
                 "new": _STR,
                 "replace_all": _BOOL,
+                "expected_revision": _STR,
                 "edits": {
                     "type": "array",
                     "items": _obj({"old": _STR, "new": _STR, "replace_all": _BOOL}, ["old", "new"]),
                 },
-            }, ["path"]),
+                "bulk": _BOOL,
+                "query": _STR,
+                "replace_with": _STR,
+                "root": _STR,
+                "literal": _BOOL,
+                "dry_run": _BOOL,
+                "limit": _INT,
+                "undo_name": _STR,
+            }),
             _script_replace,
             destructive=True,
         ),
         Tool(
             "apply_instances",
             "Create or update instances (including nested 'children' trees) in yielding chunks wrapped in a "
-            "Studio undo waypoint. Supports properties, attributes, and CollectionService tags.",
+            "Studio undo waypoint. Supports properties, attributes, CollectionService tags, and operation_id.",
             _obj({
                 "instances": {"type": "array", "items": _INSTANCE_SPEC_SCHEMA},
                 "chunk_size": _INT,
                 "datamodel": _DATAMODEL,
                 "undo_name": _STR,
+                "operation_id": _STR,
             }, ["instances"]),
             _apply,
             idempotent=True,
@@ -1083,15 +1394,15 @@ def _build_core_tools() -> list[Tool]:
         Tool(
             "destroy",
             "Destroy one non-service instance wrapped in a Studio undo waypoint. Path has no 'game.' prefix.",
-            _obj({"path": _STR, "datamodel": _DATAMODEL, "undo_name": _STR}, ["path"]),
+            _obj({"path": _STR, "datamodel": _DATAMODEL, "undo_name": _STR, "operation_id": _STR}, ["path"]),
             _destroy,
             destructive=True,
         ),
         Tool(
             "playtest",
-            "Solo playtest: play, run optional action steps (wait, luau, walk_to, press, type_text, click, "
-            "screenshot, probe), wait N seconds, run final Server/Client probes, screenshot, stop. Returns an "
-            "rblx-mcp-server.evidence/1 record (passed, failures, console excerpt, probe values) plus images.",
+            "Solo playtest: play, run optional action steps (wait, wait_until, luau, walk_to, press, type_text, "
+            "click, screenshot, probe), wait N seconds, run final probes, optional device_matrix/network_profile, "
+            "screenshot, stop. Returns rblx-mcp-server.evidence/1 record plus images.",
             _obj({
                 "seconds": _NUM,
                 "steps": {"type": "array", "items": _PLAYTEST_STEP_SCHEMA},
@@ -1099,6 +1410,21 @@ def _build_core_tools() -> list[Tool]:
                 "expect_absent": _STRS,
                 "forbid_errors": _BOOL,
                 "probes": {"type": "array", "items": _PROBE_SPEC_SCHEMA},
+                "network_profile": {
+                    "type": "object",
+                    "properties": {
+                        "inbound_delay_ms": _NUM,
+                        "outbound_delay_ms": _NUM,
+                        "inbound_jitter_ms": _NUM,
+                        "outbound_jitter_ms": _NUM,
+                        "inbound_loss_pct": _NUM,
+                        "outbound_loss_pct": _NUM,
+                    },
+                },
+                "device_matrix": {
+                    "type": "array",
+                    "items": {"type": ["string", "object"]},
+                },
                 "screenshot": _BOOL,
                 "stop": _BOOL,
             }),
@@ -1206,10 +1532,13 @@ def _build_cloud_tools() -> list[Tool]:
     return [
         Tool(
             "open_cloud",
-            "Open Cloud helper with Studio permissions: invoke, get_permissions, or request_permission_change. "
-            "Supports body_encoding='multipart' and local file uploads. High-risk scopes/DELETE/publish require allow_high_risk=true.",
+            "Open Cloud helper with Studio permissions: invoke, get_permissions, request_permission_change, "
+            "experience, or monetization. High-risk scopes/DELETE/publish/monetization writes require allow_high_risk=true.",
             _obj({
-                "action": {"type": "string", "enum": ["invoke", "get_permissions", "request_permission_change"]},
+                "action": {
+                    "type": "string",
+                    "enum": ["invoke", "get_permissions", "request_permission_change", "experience", "monetization"],
+                },
                 "method": {"type": "string", "enum": ["GET", "POST", "PUT", "PATCH", "DELETE"]},
                 "endpoint": _STR,
                 "body": {
@@ -1237,6 +1566,15 @@ def _build_cloud_tools() -> list[Tool]:
                 },
                 "reason": _STR,
                 "experience_id": _INT,
+                "experience_action": {"type": "string", "enum": ["get", "update"]},
+                "monetization_action": {"type": "string", "enum": ["list", "get", "create", "update"]},
+                "universe_id": _INT,
+                "place_id": _INT,
+                "kind": {"type": "string", "enum": ["developer_product", "game_pass"]},
+                "item_id": _INT,
+                "updates": {"type": "object"},
+                "fields": {"type": "object"},
+                "confirm": _BOOL,
             }, ["action"]),
             _open_cloud,
             destructive=True,
@@ -1276,9 +1614,29 @@ def _build_asset_tools() -> list[Tool]:
             open_world=True,
         ),
         Tool(
+            "asset_preview",
+            "Load an asset unparented, inspect its hierarchy and executable Script/PackageLink risks, then clean up. Read-only.",
+            _obj({
+                "asset_id": _STR,
+                "strip_scripts": _BOOL,
+                "strip_package_links": _BOOL,
+            }, ["asset_id"]),
+            _asset_preview,
+            read_only=True,
+            open_world=True,
+        ),
+        Tool(
             "asset_insert",
-            "Insert an asset by id into the open place.",
-            _obj({"asset_id": _STR, "name": _STR, "asset_type": _STR, "parent": _STR}, ["asset_id"]),
+            "Insert an asset by id into the open place. Pass sanitize=true to strip embedded scripts and PackageLinks before parenting.",
+            _obj({
+                "asset_id": _STR,
+                "name": _STR,
+                "asset_type": _STR,
+                "parent": _STR,
+                "sanitize": _BOOL,
+                "strip_scripts": _BOOL,
+                "strip_package_links": _BOOL,
+            }, ["asset_id"]),
             _asset_insert,
             destructive=False,
         ),
@@ -1471,6 +1829,141 @@ def _build_plugin_tools() -> list[Tool]:
     return tools
 
 
+def _build_diagnostics_tools() -> list[Tool]:
+    return [
+        Tool(
+            "memory_breakdown",
+            "Read per-category memory usage (MB) across Enum.DeveloperMemoryTag on Edit, Server, or Client. Read-only.",
+            _obj({"tags": _STRS, "datamodel": _DATAMODEL}),
+            _memory_breakdown,
+            read_only=True,
+            idempotent=True,
+        ),
+        Tool(
+            "scene_analysis",
+            "Query SceneAnalysisService cost attribution (instances, scripts, triangles, animations, audio). Read-only.",
+            _obj({
+                "mode": {
+                    "type": "string",
+                    "enum": [
+                        "all",
+                        "instance_composition",
+                        "script_memory",
+                        "unparented_instances",
+                        "triangle_composition",
+                        "animation_memory",
+                        "audio_memory",
+                    ],
+                },
+                "top_n": _INT,
+                "datamodel": _DATAMODEL,
+            }),
+            _scene_analysis,
+            read_only=True,
+            idempotent=True,
+        ),
+        Tool(
+            "spatial_audit",
+            "Audit elevated unanchored BaseParts, coincident/overlapping parts, empty MeshParts, and GUI layout issues. Read-only.",
+            _obj({"root": _STR, "limit": _INT, "datamodel": _DATAMODEL}),
+            _spatial_audit,
+            read_only=True,
+            idempotent=True,
+        ),
+        Tool(
+            "place_diff",
+            "Capture a structural tree snapshot (action='snapshot') or diff live state against it (action='diff'). Read-only.",
+            _obj({
+                "action": {"type": "string", "enum": ["snapshot", "diff"]},
+                "label": _STR,
+                "root": _STR,
+                "max_depth": _INT,
+                "max_nodes": _INT,
+                "update_baseline": _BOOL,
+                "datamodel": _DATAMODEL,
+            }),
+            _place_diff,
+            read_only=True,
+            idempotent=True,
+        ),
+    ]
+
+
+def _build_simulation_tools() -> list[Tool]:
+    return [
+        Tool(
+            "network_sim",
+            "Get, set, or reset NetworkSettings latency, jitter, and packet-loss simulation.",
+            _obj({
+                "action": {"type": "string", "enum": ["get", "set", "reset"]},
+                "inbound_delay_ms": _NUM,
+                "outbound_delay_ms": _NUM,
+                "inbound_jitter_ms": _NUM,
+                "outbound_jitter_ms": _NUM,
+                "inbound_loss_pct": _NUM,
+                "outbound_loss_pct": _NUM,
+                "datamodel": _DATAMODEL,
+            }),
+            _network_sim,
+            destructive=False,
+        ),
+        Tool(
+            "device_sim",
+            "Inspect, list presets, set, or reset StudioDeviceSimulatorService device emulation.",
+            _obj({
+                "action": {"type": "string", "enum": ["get", "list", "set", "reset"]},
+                "device_id": _STR,
+                "orientation": _STR,
+                "datamodel": _DATAMODEL,
+            }),
+            _device_sim,
+            destructive=False,
+        ),
+        Tool(
+            "device_matrix",
+            "Capture viewport screenshots across up to 6 device presets/orientations and restore the original preset. Read-only.",
+            _obj({
+                "devices": {"type": "array", "items": {"type": ["string", "object"]}},
+                "datamodel": {"type": "string", "enum": ["Edit", "Client"]},
+                "restore": _BOOL,
+            }, ["devices"]),
+            _device_matrix,
+            read_only=True,
+        ),
+    ]
+
+
+def _build_serialization_tools() -> list[Tool]:
+    return [
+        Tool(
+            "export_rbxm",
+            "Serialize one or more DataModel instance paths to a local .rbxm file via SerializationService. Read-only.",
+            _obj({
+                "instance_paths": _STRS,
+                "output_path": _STR,
+                "datamodel": {"type": "string", "enum": ["Edit", "Server"]},
+            }, ["instance_paths", "output_path"]),
+            _export_rbxm,
+            read_only=True,
+        ),
+        Tool(
+            "import_rbxm",
+            "Import a local file_path, HTTP(S) url, or base64 .rbxm payload under parent_path with Studio undo.",
+            _obj({
+                "parent_path": _STR,
+                "file_path": _STR,
+                "url": _STR,
+                "base64": _STR,
+                "datamodel": {"type": "string", "enum": ["Edit", "Server"]},
+                "undo_name": _STR,
+                "operation_id": _STR,
+            }, ["parent_path"]),
+            _import_rbxm,
+            destructive=True,
+        ),
+    ]
+
+
 def parse_tool_groups(spec: str | Iterable[str] | None) -> tuple[str, ...]:
     if not spec:
         return ("core",)
@@ -1501,6 +1994,12 @@ def build_tools(groups: str | Iterable[str] | None = ("core",)) -> list[Tool]:
         tools.extend(_build_place_tools())
     if "plugins" in selected:
         tools.extend(_build_plugin_tools())
+    if "diagnostics" in selected:
+        tools.extend(_build_diagnostics_tools())
+    if "simulation" in selected:
+        tools.extend(_build_simulation_tools())
+    if "serialization" in selected:
+        tools.extend(_build_serialization_tools())
     return tools
 
 
@@ -1582,12 +2081,62 @@ class Server:
         connection: Connection | None = None,
         tools: list[Tool] | None = None,
         *,
+        read_only: bool = False,
+        compact: bool = False,
+        defer_tools: bool = False,
         progress_sink: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
         self.connection = connection or Connection()
-        self.tools = {tool.name: tool for tool in (TOOLS if tools is None else tools)}
+        self.read_only = read_only
+        self.compact = compact
+        self.defer_tools = defer_tools
         self._progress_sink = progress_sink
         self._protocol_version: str = PROTOCOL_VERSIONS[0]
+
+        catalog = list(TOOLS if tools is None else tools)
+        if read_only:
+            catalog = [tool for tool in catalog if tool.read_only]
+        self._all_tools = {tool.name: tool for tool in catalog}
+        if defer_tools:
+            active = {name: tool for name, tool in self._all_tools.items() if name in _ESSENTIAL_TOOLS}
+            if not active:
+                active = dict(self._all_tools)
+            self.tools = active
+            self._sync_load_tool()
+        else:
+            self.tools = dict(self._all_tools)
+
+    def _sync_load_tool(self) -> None:
+        remaining = sorted(name for name in self._all_tools if name not in self.tools and name != "load_tool")
+        self.tools.pop("load_tool", None)
+        if not remaining:
+            return
+
+        def _load_tool(_agent: Any, args: dict[str, Any]) -> ToolOutput:
+            target = args.get("name")
+            if not isinstance(target, str) or target not in self._all_tools:
+                raise ValueError(f"Unknown or unavailable deferred tool: {target!r}")
+            already = target in self.tools
+            if not already:
+                self.tools[target] = self._all_tools[target]
+                self._sync_load_tool()
+                if self._progress_sink is not None:
+                    self._progress_sink({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})
+            tool = self._all_tools[target]
+            return _json_output({
+                "loaded": target,
+                "already_active": already,
+                "tool": self._describe(tool),
+            })
+
+        self.tools["load_tool"] = Tool(
+            "load_tool",
+            f"Activate a deferred tool schema for this session ({len(remaining)} available).",
+            _obj({"name": {"type": "string", "enum": remaining}}, ["name"]),
+            _load_tool,
+            read_only=True,
+            idempotent=True,
+        )
 
     def handle(self, message: dict[str, Any]) -> dict[str, Any] | None:
         method = message.get("method")
@@ -1645,7 +2194,7 @@ class Server:
         return {
             "protocolVersion": version,
             "capabilities": {
-                "tools": {"listChanged": False},
+                "tools": {"listChanged": bool(self.defer_tools)},
                 "resources": {"subscribe": False, "listChanged": False},
                 "prompts": {"listChanged": False},
             },
@@ -1725,6 +2274,8 @@ class Server:
         tool = self.tools.get(name) if isinstance(name, str) else None
         if tool is None:
             return _tool_error(f"Unknown tool: {name}")
+        if self.read_only and not tool.read_only:
+            return _tool_error(f"Refused in --read-only mode: tool {tool.name!r} can mutate Studio.")
         arguments = params.get("arguments") or {}
         if not isinstance(arguments, dict):
             return _tool_error("arguments must be an object")
@@ -1757,7 +2308,7 @@ class Server:
         try:
             for attempt in (1, 2):
                 try:
-                    agent = self.connection.agent()
+                    agent = self.connection.agent() if tool.name != "load_tool" else None
                     output = tool.handler(agent, arguments)
                     if tool.name == "select_studio":
                         selected_id = None
@@ -1771,8 +2322,17 @@ class Server:
                             name_contains=arguments.get("name_contains") or None,
                         )
                     if isinstance(output, ToolOutput):
-                        response: dict[str, Any] = {"content": output.content, "isError": False}
-                        if output.structured is not None and self._protocol_version in ("2025-11-25", "2025-06-18"):
+                        content = output.content
+                        if self.compact and output.structured is not None:
+                            compact_json = json.dumps(output.structured, separators=(",", ":"), ensure_ascii=False)
+                            extra_media = [b for b in output.content if b.get("type") != "text"]
+                            content = [{"type": "text", "text": compact_json}, *extra_media]
+                        response: dict[str, Any] = {"content": content, "isError": False}
+                        if (
+                            not self.compact
+                            and output.structured is not None
+                            and self._protocol_version in ("2025-11-25", "2025-06-18")
+                        ):
                             response["structuredContent"] = output.structured
                         return response
                     return {"content": output, "isError": False}
@@ -1876,7 +2436,13 @@ def _tool_error(message: str) -> dict[str, Any]:
     return {"content": [{"type": "text", "text": message}], "isError": True}
 
 
-def main(groups: str | Iterable[str] | None = None) -> int:
+def main(
+    groups: str | Iterable[str] | None = None,
+    *,
+    read_only: bool = False,
+    compact: bool = False,
+    defer_tools: bool = False,
+) -> int:
     try:
         if hasattr(sys.stdin, "reconfigure"):
             sys.stdin.reconfigure(encoding="utf-8")
@@ -1886,5 +2452,10 @@ def main(groups: str | Iterable[str] | None = None) -> int:
         pass
     selected = groups if groups is not None else os.environ.get("RBLXMCP_TOOLS", "core")
     tools = build_tools(selected)
-    Server(tools=tools).serve()
+    Server(
+        tools=tools,
+        read_only=read_only or os.environ.get("RBLXMCP_READ_ONLY", "").lower() in {"1", "true", "yes"},
+        compact=compact or os.environ.get("RBLXMCP_COMPACT", "").lower() in {"1", "true", "yes"},
+        defer_tools=defer_tools or os.environ.get("RBLXMCP_DEFER_TOOLS", "").lower() in {"1", "true", "yes"},
+    ).serve()
     return 0

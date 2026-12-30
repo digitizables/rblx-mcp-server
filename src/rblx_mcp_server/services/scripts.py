@@ -5,8 +5,8 @@ from __future__ import annotations
 import difflib
 from typing import Any
 
-from rblx_mcp_server.errors import EditError
-from rblx_mcp_server.luau_gen import _HELPERS, ensure_folders, luau_string
+from rblx_mcp_server.errors import EditError, ToolFailed
+from rblx_mcp_server.luau_gen import _HELPERS, bulk_replace_program, ensure_folders, lint_luau_source, luau_string
 from rblx_mcp_server.parsers import parse_script_read
 from rblx_mcp_server.paths import (
     SCRIPT_CLASSES,
@@ -16,7 +16,7 @@ from rblx_mcp_server.paths import (
     segments,
     strip_game,
 )
-from rblx_mcp_server.results import ScriptDocument, ScriptWriteResult
+from rblx_mcp_server.results import ScriptDocument, ScriptWriteResult, script_revision
 from rblx_mcp_server.session import Session
 
 RUN_CONTEXTS = frozenset({"Legacy", "Server", "Client"})
@@ -74,6 +74,7 @@ class ScriptService:
         *,
         class_name: str | None = None,
         run_context: str | None = None,
+        expected_revision: str | None = None,
         existing_source: Any = _UNSET,
         ensure_edit: bool = True,
     ) -> ScriptWriteResult:
@@ -83,6 +84,7 @@ class ScriptService:
         pass ``"auto"`` and want the location rule from the scripting guide.
         ``run_context`` (``Legacy``, ``Server``, or ``Client``) sets
         ``Script.RunContext`` after creation/update when provided.
+        ``expected_revision`` enforces optimistic locking against the live script.
         """
         if run_context is not None and run_context not in RUN_CONTEXTS:
             raise EditError(
@@ -93,6 +95,16 @@ class ScriptService:
         if ensure_edit:
             self._ensure_edit_mode()
         existing = self._existing_source(target) if existing_source is _UNSET else existing_source
+        if expected_revision is not None:
+            if existing is None:
+                raise EditError(f"expected_revision={expected_revision!r} requires {target} to exist.")
+            actual_rev = script_revision(existing)
+            if actual_rev != expected_revision:
+                raise EditError(
+                    f"Revision mismatch on {target}: expected {expected_revision!r}, got {actual_rev!r}. Read the script again."
+                )
+        warnings = lint_luau_source(source)
+        rev = script_revision(source)
         if existing is None:
             self._ensure_parent_folders(target)
             chosen, note = _resolve_class(target, class_name)
@@ -114,6 +126,8 @@ class ScriptService:
                 class_name=chosen,
                 note=note,
                 diff=_compact_diff("", source, path=target),
+                revision=rev,
+                warnings=warnings,
             )
         if existing == source:
             if run_context is not None:
@@ -124,6 +138,8 @@ class ScriptService:
                 unchanged=True,
                 class_name=class_name,
                 note="source already matches",
+                revision=rev,
+                warnings=warnings,
             )
         self._replace_all(target, existing, source)
         if run_context is not None:
@@ -135,6 +151,8 @@ class ScriptService:
             unchanged=False,
             class_name=class_name,
             diff=_compact_diff(existing, source, path=target),
+            revision=rev,
+            warnings=warnings,
         )
 
     def replace(
@@ -144,14 +162,22 @@ class ScriptService:
         new: str,
         *,
         replace_all: bool = False,
+        expected_revision: str | None = None,
     ) -> ScriptWriteResult:
         """Replace an exact snippet. Refuses an ambiguous match before calling Studio."""
         return self.multi_replace(
             path,
             [{"old": old, "new": new, "replace_all": replace_all}],
+            expected_revision=expected_revision,
         )
 
-    def multi_replace(self, path: str, edits: list[dict[str, Any]]) -> ScriptWriteResult:
+    def multi_replace(
+        self,
+        path: str,
+        edits: list[dict[str, Any]],
+        *,
+        expected_revision: str | None = None,
+    ) -> ScriptWriteResult:
         """Apply one or more exact snippet replacements in a single atomic multi_edit call."""
         if not edits:
             raise EditError("edits must contain at least one replacement.")
@@ -172,6 +198,10 @@ class ScriptService:
         target = script_tool_path(path)
         self._ensure_edit_mode()
         document = self.read(target)
+        if expected_revision is not None and document.revision != expected_revision:
+            raise EditError(
+                f"Revision mismatch on {target}: expected {expected_revision!r}, got {document.revision!r}. Read the script again."
+            )
         payload_edits: list[dict[str, Any]] = []
         crlf_source: str | None = None
         for old, new, replace_all in validated:
@@ -206,7 +236,45 @@ class ScriptService:
             unchanged=False,
             class_name=None,
             diff=_compact_diff(document.source, updated, path=target),
+            revision=script_revision(updated),
+            warnings=lint_luau_source(updated),
         )
+
+    def find_and_replace(
+        self,
+        query: str,
+        replace_with: str,
+        *,
+        root: str = "game",
+        literal: bool = True,
+        dry_run: bool = True,
+        limit: int = 50,
+        undo_name: str | None = "RblxMCP Find and Replace",
+    ) -> dict[str, Any]:
+        """Preview or apply one replacement across matching scripts under ``root``."""
+        from rblx_mcp_server.paths import tree_path
+        from rblx_mcp_server.services.luau import LuauService
+
+        if not dry_run:
+            self._ensure_edit_mode()
+        target_root = "game" if root in {"", "game"} else (tree_path(root) or root)
+        code = bulk_replace_program(
+            query,
+            replace_with,
+            root=target_root,
+            literal=literal,
+            dry_run=dry_run,
+            limit=limit,
+            undo_name=undo_name,
+        )
+        payload = LuauService(self.session).run_json(code, datamodel="Edit", allow_unyielding=True)
+        if not isinstance(payload, dict) or payload.get("ok") is False:
+            raise ToolFailed("execute_luau", str(payload.get("error") if isinstance(payload, dict) else payload))
+        if not dry_run:
+            for item in payload.get("scripts") or []:
+                if isinstance(item, dict) and item.get("path"):
+                    self.session.context.forget_script(str(item["path"]))
+        return payload
 
     def _replace_all(self, target: str, existing: str, source: str) -> None:
         try:

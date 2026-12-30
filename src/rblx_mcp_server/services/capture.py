@@ -76,3 +76,101 @@ class CaptureService:
         """Capture a screenshot of one visible plugin GUI by plugin_gui_id."""
         result = self.session.call("capture_plugin_gui", {"plugin_gui_id": plugin_gui_id})
         return list(result.image_paths)
+
+    def device_matrix(
+        self,
+        devices: list[dict[str, str] | str],
+        *,
+        datamodel: str | None = None,
+        restore: bool = True,
+    ) -> list[dict[str, Any]]:
+        """Capture viewport screenshots across up to 6 device presets/orientations."""
+        from rblx_mcp_server.errors import EditError, ToolFailed
+        from rblx_mcp_server.luau_gen import device_sim_program
+        from rblx_mcp_server.services.luau import LuauService
+
+        if not devices or len(devices) > 6:
+            raise EditError("device_matrix requires 1 to 6 device entries.")
+        luau = LuauService(self.session)
+        target_dm = datamodel
+        if target_dm is None:
+            state = self.session.refresh_state()
+            target_dm = "Client" if state.playing else "Edit"
+        original: dict[str, Any] | None = None
+        if restore:
+            orig_payload = luau.run_json(device_sim_program("get"), datamodel=target_dm, allow_unyielding=True)
+            if isinstance(orig_payload, dict) and orig_payload.get("ok"):
+                original = orig_payload
+        entries: list[dict[str, Any]] = []
+        try:
+            for item in devices:
+                if isinstance(item, str):
+                    dev_id, orientation = item, None
+                else:
+                    dev_id = item.get("device_id")
+                    orientation = item.get("orientation")
+                set_res = luau.run_json(
+                    device_sim_program("set", device_id=dev_id, orientation=orientation),
+                    datamodel=target_dm,
+                    allow_unyielding=True,
+                )
+                if not isinstance(set_res, dict) or set_res.get("ok") is False:
+                    raise ToolFailed("execute_luau", str(set_res))
+                paths = self.screenshot(datamodel=target_dm)
+                entries.append({
+                    "device_id": set_res.get("device_id") or dev_id,
+                    "orientation": set_res.get("orientation") or orientation,
+                    "resolution": set_res.get("resolution"),
+                    "screenshots": paths,
+                })
+        finally:
+            if restore and original is not None and original.get("device_id"):
+                try:
+                    luau.run_json(
+                        device_sim_program(
+                            "set",
+                            device_id=str(original["device_id"]),
+                            orientation=original.get("orientation"),
+                        ),
+                        datamodel=target_dm,
+                        allow_unyielding=True,
+                    )
+                except Exception:  # noqa: BLE001, S110 — best-effort restore
+                    pass
+        return entries
+
+    def storyboard(
+        self,
+        video_path: str,
+        *,
+        frames: int = 6,
+        output_path: str | None = None,
+    ) -> dict[str, Any]:
+        """Extract an evenly spaced PNG storyboard contact sheet from a video file using ffmpeg."""
+        import shutil
+        import subprocess
+        from pathlib import Path
+        from rblx_mcp_server.errors import EditError, ToolFailed
+
+        if frames < 2 or frames > 12:
+            raise EditError("frames must be from 2 to 12")
+        src = Path(video_path)
+        if not src.is_file():
+            raise EditError(f"Video file not found: {video_path}")
+        ffmpeg = shutil.which("ffmpeg")
+        if not ffmpeg:
+            raise ToolFailed("storyboard", "ffmpeg was not found on PATH.")
+        dest = Path(output_path) if output_path else src.with_suffix(".storyboard.png")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        cols = min(3, frames)
+        rows = (frames + cols - 1) // cols
+        vf = f"fps=2,scale=480:-1,tile={cols}x{rows}"
+        proc = subprocess.run(
+            [ffmpeg, "-y", "-i", str(src), "-frames:v", "1", "-vf", vf, str(dest)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode != 0 or not dest.is_file():
+            raise ToolFailed("storyboard", proc.stderr.strip() or "ffmpeg failed to render storyboard")
+        return {"ok": True, "storyboard_path": str(dest), "frames": frames, "grid": f"{cols}x{rows}"}

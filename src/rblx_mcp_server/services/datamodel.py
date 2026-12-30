@@ -224,6 +224,206 @@ class DataModelService:
             raise ToolFailed("execute_luau", str(payload))
         return str(payload.get("path"))
 
+    def memory_breakdown(
+        self,
+        *,
+        tags: list[str] | None = None,
+        datamodel: str | None = None,
+    ) -> dict[str, Any]:
+        """Return memory usage (MB) per Enum.DeveloperMemoryTag on the chosen peer."""
+        from rblx_mcp_server.luau_gen import memory_breakdown_program
+
+        chosen = datamodel or self._default_datamodel()
+        payload = LuauService(self.session).run_json(
+            memory_breakdown_program(tags), datamodel=chosen, allow_unyielding=True
+        )
+        if not isinstance(payload, dict) or payload.get("ok") is False:
+            raise ToolFailed("execute_luau", str(payload.get("error") if isinstance(payload, dict) else payload))
+        return payload
+
+    def scene_analysis(
+        self,
+        *,
+        mode: str = "all",
+        top_n: int = 10,
+        datamodel: str | None = None,
+    ) -> dict[str, Any]:
+        """Query SceneAnalysisService cost breakdowns across instances, scripts, triangles, audio, and animations."""
+        from rblx_mcp_server.luau_gen import scene_analysis_program
+
+        chosen = datamodel or self._default_datamodel()
+        payload = LuauService(self.session).run_json(
+            scene_analysis_program(mode, top_n=top_n), datamodel=chosen, allow_unyielding=True
+        )
+        if not isinstance(payload, dict) or payload.get("ok") is False:
+            raise ToolFailed("execute_luau", str(payload.get("error") if isinstance(payload, dict) else payload))
+        return payload
+
+    def spatial_audit(
+        self,
+        root: str = "Workspace",
+        *,
+        limit: int = 50,
+        datamodel: str | None = None,
+    ) -> dict[str, Any]:
+        """Audit unanchored elevated parts, coincident/overlapping parts, empty meshes, and GUI layout issues."""
+        from rblx_mcp_server.luau_gen import spatial_audit_program
+
+        chosen = datamodel or self._default_datamodel()
+        target = tree_path(root) or "Workspace"
+        payload = LuauService(self.session).run_json(
+            spatial_audit_program(target, limit=limit), datamodel=chosen, allow_unyielding=True
+        )
+        if not isinstance(payload, dict) or payload.get("ok") is False:
+            raise ToolFailed("execute_luau", str(payload.get("error") if isinstance(payload, dict) else payload))
+        return payload
+
+    def snapshot(
+        self,
+        label: str = "default",
+        *,
+        root: str = "Workspace",
+        max_depth: int = 4,
+        max_nodes: int = 500,
+        datamodel: str | None = None,
+    ) -> dict[str, Any]:
+        """Capture and remember a structural place snapshot under ``label`` for later diffing."""
+        from rblx_mcp_server.luau_gen import place_snapshot_program
+
+        chosen = datamodel or self._default_datamodel()
+        target = tree_path(root) or "Workspace"
+        payload = LuauService(self.session).run_json(
+            place_snapshot_program(target, max_depth=max_depth, max_nodes=max_nodes),
+            datamodel=chosen,
+            allow_unyielding=True,
+        )
+        if not isinstance(payload, dict) or payload.get("ok") is False:
+            raise ToolFailed("execute_luau", str(payload.get("error") if isinstance(payload, dict) else payload))
+        self.session.context.remember_snapshot(label, payload)
+        return {
+            "ok": True,
+            "label": label,
+            "root": payload.get("root"),
+            "node_count": len(payload.get("nodes") or {}),
+            "truncated": bool(payload.get("truncated")),
+        }
+
+    def diff_snapshot(
+        self,
+        label: str = "default",
+        *,
+        root: str | None = None,
+        max_depth: int = 4,
+        max_nodes: int = 500,
+        datamodel: str | None = None,
+        update_baseline: bool = False,
+    ) -> dict[str, Any]:
+        """Diff live DataModel state against a saved snapshot (``+added``, ``-removed``, ``~modified``)."""
+        from rblx_mcp_server.luau_gen import place_snapshot_program
+
+        baseline = self.session.context.get_snapshot(label)
+        if baseline is None:
+            raise EditError(f"No snapshot named {label!r}. Capture one first with snapshot(label={label!r}).")
+        chosen = datamodel or self._default_datamodel()
+        target = tree_path(root) if root else (baseline.get("root") or "Workspace")
+        current = LuauService(self.session).run_json(
+            place_snapshot_program(str(target), max_depth=max_depth, max_nodes=max_nodes),
+            datamodel=chosen,
+            allow_unyielding=True,
+        )
+        if not isinstance(current, dict) or current.get("ok") is False:
+            raise ToolFailed("execute_luau", str(current.get("error") if isinstance(current, dict) else current))
+        old_nodes: dict[str, dict] = baseline.get("nodes") or {}
+        new_nodes: dict[str, dict] = current.get("nodes") or {}
+        added = sorted(p for p in new_nodes if p not in old_nodes)
+        removed = sorted(p for p in old_nodes if p not in new_nodes)
+        modified = sorted(
+            p for p in new_nodes if p in old_nodes and new_nodes[p].get("digest") != old_nodes[p].get("digest")
+        )
+        if update_baseline:
+            self.session.context.remember_snapshot(label, current)
+        return {
+            "ok": True,
+            "label": label,
+            "root": current.get("root"),
+            "added": added,
+            "removed": removed,
+            "modified": modified,
+            "unchanged_count": len(new_nodes) - len(added) - len(modified),
+        }
+
+    def export_rbxm(
+        self,
+        instance_paths: list[str],
+        output_path: str,
+        *,
+        datamodel: str | None = None,
+    ) -> dict[str, Any]:
+        """Serialize selected instances to a local ``.rbxm`` file via SerializationService."""
+        import base64
+        from pathlib import Path
+        from rblx_mcp_server.luau_gen import export_rbxm_program
+
+        normalized = [tree_path(p) or p for p in instance_paths]
+        chosen = datamodel or self._default_datamodel()
+        payload = LuauService(self.session).run_json(
+            export_rbxm_program(normalized), datamodel=chosen, allow_unyielding=True
+        )
+        if not isinstance(payload, dict) or payload.get("ok") is False:
+            raise ToolFailed("execute_luau", str(payload.get("error") if isinstance(payload, dict) else payload))
+        raw = base64.b64decode(str(payload["base64"]))
+        dest = Path(output_path)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(raw)
+        return {
+            "ok": True,
+            "output_path": str(dest),
+            "bytes": len(raw),
+            "instance_count": int(payload.get("instance_count", len(normalized))),
+        }
+
+    def import_rbxm(
+        self,
+        parent_path: str,
+        *,
+        file_path: str | None = None,
+        url: str | None = None,
+        data_b64: str | None = None,
+        datamodel: str | None = None,
+        undo_name: str | None = "RblxMCP Import RBXM",
+    ) -> dict[str, Any]:
+        """Deserialize a local, remote HTTP(S), or base64 ``.rbxm`` model under ``parent_path``."""
+        import base64
+        import urllib.request
+        from pathlib import Path
+        from rblx_mcp_server.luau_gen import import_rbxm_program
+
+        sources = [x is not None for x in (file_path, url, data_b64)]
+        if sum(sources) != 1:
+            raise EditError("Pass exactly one of file_path, url, or data_b64.")
+        if file_path is not None:
+            raw_bytes = Path(file_path).read_bytes()
+            encoded = base64.b64encode(raw_bytes).decode("ascii")
+        elif url is not None:
+            if not url.startswith(("http://", "https://")):
+                raise EditError("url must start with http:// or https://")
+            with urllib.request.urlopen(url, timeout=30) as resp:  # noqa: S310 — explicit user-supplied URL
+                raw_bytes = resp.read()
+            encoded = base64.b64encode(raw_bytes).decode("ascii")
+        else:
+            encoded = str(data_b64)
+        target_dm = datamodel or "Edit"
+        recording = undo_name if target_dm == "Edit" else None
+        target_parent = tree_path(parent_path) or parent_path
+        payload = LuauService(self.session).run_json(
+            import_rbxm_program(encoded, target_parent, undo_name=recording),
+            datamodel=target_dm,
+            allow_unyielding=True,
+        )
+        if not isinstance(payload, dict) or payload.get("ok") is False:
+            raise ToolFailed("execute_luau", str(payload.get("error") if isinstance(payload, dict) else payload))
+        return payload
+
     def _default_datamodel(self) -> str:
         state = self.session.refresh_state()
         if state.playing:

@@ -19,9 +19,28 @@ class Context:
     artifacts: Path = field(default_factory=lambda: Path.cwd() / ".rblx-mcp-server" / "artifacts")
     journal_path: Path | None = None
     scripts: dict[str, str] = field(default_factory=dict)
+    snapshots: dict[str, dict] = field(default_factory=dict)
+    operations: dict[str, object] = field(default_factory=dict)
     console_snapshot: str = ""
     events: deque = field(default_factory=lambda: deque(maxlen=40))
     capture_serial: int = 0
+
+    def remember_snapshot(self, label: str, snapshot: dict) -> None:
+        self.snapshots[label] = snapshot
+
+    def get_snapshot(self, label: str) -> dict | None:
+        return self.snapshots.get(label)
+
+    def remember_operation(self, operation_id: str, value: object) -> None:
+        if len(self.operations) >= 200:
+            oldest = next(iter(self.operations))
+            self.operations.pop(oldest, None)
+        self.operations[operation_id] = value
+
+    def cached_operation(self, operation_id: str) -> tuple[bool, object]:
+        if operation_id in self.operations:
+            return True, self.operations[operation_id]
+        return False, None
 
     def remember_script(self, path: str, source: str) -> None:
         self.scripts[path] = source

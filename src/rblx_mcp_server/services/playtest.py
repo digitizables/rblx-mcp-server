@@ -58,6 +58,8 @@ class PlaytestService:
         forbid_errors: bool = True,
         probes: list[dict] | None = None,
         steps: list[dict[str, Any]] | None = None,
+        network_profile: dict[str, Any] | None = None,
+        device_matrix: list[dict[str, str] | str] | None = None,
     ) -> PlaytestReport:
         """Play, wait, run optional action steps, collect output/probes/screenshots, then stop.
 
@@ -70,9 +72,12 @@ class PlaytestService:
         ``probes`` are Luau expressions run on Server or Client while the
         playtest is still going, before stop deletes that copy. Each probe
         is ``{"id", "expression", "datamodel"}`` and may set ``equals``.
-        ``steps`` are ordered runtime actions (``wait``, ``luau``, ``walk_to``,
-        ``press``, ``type_text``, ``click``, ``screenshot``, ``probe``) run
-        during the playtest before final probes and screenshot.
+        ``steps`` are ordered runtime actions (``wait``, ``wait_until``, ``luau``,
+        ``walk_to``, ``press``, ``type_text``, ``click``, ``screenshot``, ``probe``)
+        run during the playtest before final probes and screenshot.
+        ``network_profile`` temporarily sets NetworkSettings latency/jitter/loss
+        during play and resets it afterward. ``device_matrix`` captures client
+        screenshots across up to 6 device presets before stopping.
         ``passed`` is true when every named check succeeded. It is null when
         the caller asked for no judgment (``forbid_errors`` false, both lists
         empty, and no probes/steps). Store the JSON form with ``evidence_record``.
@@ -84,6 +89,17 @@ class PlaytestService:
         probe_specs = _probe_specs(probes, reserved_ids=step_probe_ids)
         before = self.state()
         started = not before.playing
+        net_applied = False
+        if network_profile is not None:
+            from rblx_mcp_server.luau_gen import network_sim_program
+            from rblx_mcp_server.services.luau import LuauService
+
+            LuauService(self.session).run_json(
+                network_sim_program("set", **network_profile),
+                datamodel="Edit",
+                allow_unyielding=True,
+            )
+            net_applied = True
         if started:
             self.start()
         else:
@@ -108,6 +124,13 @@ class PlaytestService:
                 final_rows, final_checks = self._collect_probes(probe_specs)
                 probe_rows.extend(final_rows)
                 probe_checks.extend(final_checks)
+            if device_matrix:
+                from rblx_mcp_server.services.capture import CaptureService
+
+                matrix_rows = CaptureService(self.session).device_matrix(device_matrix, datamodel="Client")
+                for row in matrix_rows:
+                    shots.extend(row.get("screenshots") or [])
+                step_notes.append(f"device_matrix: {len(matrix_rows)} preset(s) captured")
             if screenshot:
                 from rblx_mcp_server.services.capture import CaptureService
 
@@ -118,6 +141,16 @@ class PlaytestService:
             if stop:
                 self.stop()
                 stopped = True
+            if net_applied:
+                try:
+                    from rblx_mcp_server.luau_gen import network_sim_program
+                    from rblx_mcp_server.services.luau import LuauService
+
+                    LuauService(self.session).run_json(
+                        network_sim_program("reset"), datamodel="Edit", allow_unyielding=True
+                    )
+                except Exception:  # noqa: BLE001, S110 — best-effort network profile reset
+                    pass
         after = self.state()
         checks, failures = _checks(delta, forbid_errors=forbid_errors, contains=contains, absent=absent)
         checks.extend(probe_checks)
@@ -148,7 +181,13 @@ class PlaytestService:
             notes=notes,
         )
 
-    def record(self, perform: Callable[[], None]) -> dict:
+    def record(
+        self,
+        perform: Callable[[], None],
+        *,
+        storyboard: bool = False,
+        storyboard_frames: int = 6,
+    ) -> dict:
         """Record motion while ``perform`` runs. Client playtest only.
 
         Prefer a few screenshots unless the question is about movement over time.
@@ -159,7 +198,18 @@ class PlaytestService:
             perform()
         finally:
             result = self.session.call("video_capture", {"is_start": False}, datamodel="Client")
-        return parse_video_capture(result.text)
+        payload = parse_video_capture(result.text)
+        if storyboard and isinstance(payload, dict) and payload.get("file_path"):
+            from rblx_mcp_server.services.capture import CaptureService
+
+            try:
+                sb = CaptureService(self.session).storyboard(
+                    str(payload["file_path"]), frames=storyboard_frames
+                )
+                payload["storyboard_path"] = sb.get("storyboard_path")
+            except Exception as exc:  # noqa: BLE001 — keep raw video result if ffmpeg is missing
+                payload["storyboard_error"] = str(exc)
+        return payload
 
     def _wait_until(self, predicate: Callable[[], bool], timeout: float, message: str) -> None:
         deadline = time.monotonic() + timeout
@@ -277,6 +327,36 @@ class PlaytestService:
                     probe_rows.extend(rows)
                     checks.extend(p_checks)
                     notes.append(f"step {idx}: probe {step['probe']['id']}")
+                elif action == "wait_until":
+                    from rblx_mcp_server.errors import StudioError
+
+                    deadline = time.monotonic() + step["timeout_s"]
+                    poll_s = step["poll_ms"] / 1000.0
+                    matched = False
+                    last_val: Any = None
+                    last_err: str | None = None
+                    while True:
+                        try:
+                            last_val = luau.query(step["expression"], datamodel=step["datamodel"])
+                            last_err = None
+                            if step["has_equals"]:
+                                matched = last_val == step["equals"]
+                            else:
+                                matched = bool(last_val)
+                        except StudioError as exc:
+                            last_err = str(exc)
+                            matched = False
+                        if matched or time.monotonic() >= deadline:
+                            break
+                        self.sleep(poll_s)
+                    if matched:
+                        detail = f"wait_until matched ({last_val!r})"
+                    elif last_err:
+                        detail = f"wait_until timed out after {step['timeout_s']}s (error={last_err})"
+                    else:
+                        detail = f"wait_until timed out after {step['timeout_s']}s (last={last_val!r})"
+                    checks.append(CheckResult(f"step.{idx}", "probe", step["expression"], matched, detail))
+                    notes.append(f"step {idx}: {detail}")
             except Exception as exc:  # noqa: BLE001 — record step failure and allow clean stop()
                 detail = f"step {idx} ({action}) failed: {exc}"
                 checks.append(CheckResult(f"step.{idx}", "probe", action, False, detail))
@@ -366,7 +446,7 @@ def _step_specs(items: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
 
     cleaned: list[dict[str, Any]] = []
     seen_probe_ids: set[str] = set()
-    valid_actions = {"wait", "luau", "walk_to", "press", "type_text", "click", "screenshot", "probe"}
+    valid_actions = {"wait", "wait_until", "luau", "walk_to", "press", "type_text", "click", "screenshot", "probe"}
     for index, item in enumerate(items, start=1):
         label = f"steps[{index}]"
         if not isinstance(item, dict):
@@ -379,6 +459,28 @@ def _step_specs(items: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
             if isinstance(secs, bool) or not isinstance(secs, (int, float)) or secs < 0 or secs > 60:
                 raise ValueError(f"{label}.seconds must be a number between 0 and 60")
             cleaned.append({"action": "wait", "seconds": float(secs)})
+        elif action == "wait_until":
+            expr = item.get("expression")
+            dm = item.get("datamodel", "Server")
+            poll_ms = item.get("poll_ms", 250)
+            timeout_s = item.get("timeout_s", 10.0)
+            if not isinstance(expr, str) or not expr.strip() or "\n" in expr:
+                raise ValueError(f"{label}.expression must be one single-line Luau expression")
+            if dm not in ("Server", "Client"):
+                raise ValueError(f"{label}.datamodel must be Server or Client")
+            if isinstance(poll_ms, bool) or not isinstance(poll_ms, (int, float)) or poll_ms < 50 or poll_ms > 5000:
+                raise ValueError(f"{label}.poll_ms must be between 50 and 5000")
+            if isinstance(timeout_s, bool) or not isinstance(timeout_s, (int, float)) or timeout_s <= 0 or timeout_s > 60:
+                raise ValueError(f"{label}.timeout_s must be between 0 and 60")
+            cleaned.append({
+                "action": "wait_until",
+                "expression": expr,
+                "datamodel": dm,
+                "equals": item.get("equals"),
+                "has_equals": "equals" in item,
+                "poll_ms": float(poll_ms),
+                "timeout_s": float(timeout_s),
+            })
         elif action == "luau":
             code = item.get("code")
             dm = item.get("datamodel", "Server")

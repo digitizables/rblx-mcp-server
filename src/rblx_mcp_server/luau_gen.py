@@ -821,6 +821,691 @@ return HttpService:JSONEncode({{
 """.strip()
 
 
+_DEPRECATED_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"(?<![.\w:])wait\s*\("), "Deprecated global wait(); prefer task.wait()."),
+    (re.compile(r"(?<![.\w:])spawn\s*\("), "Deprecated global spawn(); prefer task.spawn()."),
+    (re.compile(r"(?<![.\w:])delay\s*\("), "Deprecated global delay(); prefer task.delay()."),
+    (re.compile(r"(?<![.\w])LoadLibrary\s*\("), "Removed LoadLibrary(); replace with ModuleScripts or modern APIs."),
+    (re.compile(r"\bBodyVelocity\b"), "Legacy BodyVelocity; consider LinearVelocity."),
+    (re.compile(r"\bBodyPosition\b"), "Legacy BodyPosition; consider AlignPosition."),
+    (re.compile(r"\bBodyGyro\b"), "Legacy BodyGyro; consider AlignOrientation."),
+)
+_LEGACY_MOVER_INST_RE = re.compile(
+    r"""Instance\s*\.\s*new\s*\(\s*["'](BodyVelocity|BodyPosition|BodyGyro)["']"""
+)
+
+
+def lint_luau_source(source: str) -> list[str]:
+    """Return non-blocking static warnings for deprecated Luau globals and legacy body movers."""
+    stripped = _strip_strings_and_comments(source)
+    warnings: list[str] = []
+    for pattern, message in _DEPRECATED_RULES:
+        if pattern.search(stripped):
+            warnings.append(message)
+    comment_free = re.sub(r"--[^\n]*", "", source)
+    for match in _LEGACY_MOVER_INST_RE.finditer(comment_free):
+        cls = match.group(1)
+        replacement = {
+            "BodyVelocity": "LinearVelocity",
+            "BodyPosition": "AlignPosition",
+            "BodyGyro": "AlignOrientation",
+        }[cls]
+        msg = f"Legacy {cls}; consider {replacement}."
+        if msg not in warnings:
+            warnings.append(msg)
+    return warnings
+
+
+def memory_breakdown_program(tags: list[str] | None = None) -> str:
+    """Build Luau that reads per-tag Stats memory usage across Enum.DeveloperMemoryTag."""
+    tag_list = ", ".join(luau_string(str(tag)) for tag in (tags or []))
+    return f"""
+local HttpService = game:GetService("HttpService")
+local Stats = game:GetService("Stats")
+if not Stats.MemoryTrackingEnabled then
+    return HttpService:JSONEncode({{ ok = false, error = "MemoryTrackingEnabled is false on this peer" }})
+end
+local requested = {{ {tag_list} }}
+local wanted = nil
+if #requested > 0 then
+    wanted = {{}}
+    for _, name in ipairs(requested) do
+        wanted[name] = true
+    end
+end
+local categories = {{}}
+local known = {{}}
+for _, item in ipairs(Enum.DeveloperMemoryTag:GetEnumItems()) do
+    known[item.Name] = true
+    if wanted == nil or wanted[item.Name] then
+        local ok, mb = pcall(function()
+            return Stats:GetMemoryUsageMbForTag(item)
+        end)
+        categories[item.Name] = ok and mb or 0
+    end
+end
+local unknownTags = {{}}
+if wanted ~= nil then
+    for name in pairs(wanted) do
+        if not known[name] then
+            table.insert(unknownTags, name)
+            categories[name] = 0
+        end
+    end
+end
+return HttpService:JSONEncode({{
+    ok = true,
+    memory_tracking_enabled = true,
+    total_mb = Stats:GetTotalMemoryUsageMb(),
+    categories = categories,
+    unknown_tags = unknownTags,
+}})
+""".strip()
+
+
+_SCENE_MODES = (
+    "instance_composition",
+    "script_memory",
+    "unparented_instances",
+    "triangle_composition",
+    "animation_memory",
+    "audio_memory",
+)
+
+
+def scene_analysis_program(mode: str = "all", *, top_n: int = 10) -> str:
+    """Build Luau that queries SceneAnalysisService cost breakdown modes."""
+    valid = {"all", *_SCENE_MODES}
+    if mode not in valid:
+        raise EditError(f"mode must be one of {sorted(valid)}, not {mode!r}")
+    if top_n < 1 or top_n > 100:
+        raise EditError("top_n must be from 1 to 100")
+    selected = list(_SCENE_MODES) if mode == "all" else [mode]
+    method_map = {
+        "instance_composition": "GetInstanceCompositionAsync",
+        "script_memory": "GetScriptMemoryAsync",
+        "unparented_instances": "GetUnparentedInstancesAsync",
+        "triangle_composition": "GetTriangleCompositionAsync",
+        "animation_memory": "GetAnimationMemoryAsync",
+        "audio_memory": "GetAudioMemoryAsync",
+    }
+    entries = ", ".join(f"{{ name = {luau_string(k)}, method = {luau_string(method_map[k])} }}" for k in selected)
+    return f"""
+local HttpService = game:GetService("HttpService")
+local okSvc, svc = pcall(function()
+    return game:GetService("SceneAnalysisService")
+end)
+if not okSvc or svc == nil then
+    return HttpService:JSONEncode({{ ok = false, error = "SceneAnalysisService unavailable: " .. tostring(svc) }})
+end
+local topN = {int(top_n)}
+local function flatten(node, depth, out)
+    if type(node) ~= "table" or depth > 8 then
+        return
+    end
+    local size = node.Size
+    if type(size) == "number" or type(node.Sizes) == "table" then
+        table.insert(out, {{
+            name = node.Name or "<unnamed>",
+            size = size,
+            sizes = node.Sizes,
+            asset_id = node.AssetId,
+            depth = depth,
+        }})
+    end
+    if type(node.Children) == "table" then
+        for _, child in ipairs(node.Children) do
+            flatten(child, depth + 1, out)
+        end
+    end
+end
+local modes = {{ {entries} }}
+local results = {{}}
+for _, spec in ipairs(modes) do
+    local okCall, data = pcall(function()
+        return svc[spec.method](svc)
+    end)
+    if not okCall then
+        local msg = tostring(data)
+        if string.find(msg, "not enabled", 1, true) then
+            return HttpService:JSONEncode({{
+                ok = false,
+                beta_required = true,
+                error = "SceneAnalysisService is not enabled. Enable Scene Analysis in Studio Beta Features and restart Studio.",
+            }})
+        end
+        results[spec.name] = {{ ok = false, error = msg }}
+    else
+        local flat = {{}}
+        flatten(data, 0, flat)
+        table.sort(flat, function(a, b)
+            local sa = tonumber(a.size) or (type(a.sizes) == "table" and tonumber(a.sizes.Triangles or a.sizes.Memory) or 0) or 0
+            local sb = tonumber(b.size) or (type(b.sizes) == "table" and tonumber(b.sizes.Triangles or b.sizes.Memory) or 0) or 0
+            return sa > sb
+        end)
+        local trimmed = {{}}
+        for i = 1, math.min(#flat, topN) do
+            table.insert(trimmed, flat[i])
+        end
+        results[spec.name] = {{ ok = true, total_entries = #flat, top = trimmed }}
+    end
+end
+return HttpService:JSONEncode({{ ok = true, mode = {luau_string(mode)}, results = results }})
+""".strip()
+
+
+def spatial_audit_program(root: str = "Workspace", *, limit: int = 50) -> str:
+    """Build Luau that audits floating unanchored parts, coincident/overlapping parts, empty meshes, and bad GUIs."""
+    if limit < 1 or limit > 200:
+        raise EditError("limit must be from 1 to 200")
+    return f"""
+{_HELPERS}
+local root = resolve({luau_string(root)})
+if root == nil then
+    return HttpService:JSONEncode({{ ok = false, error = "root not found: " .. {luau_string(root)} }})
+end
+local limit = {int(limit)}
+local unanchored = {{}}
+local emptyMeshes = {{}}
+local guiIssues = {{}}
+local overlapPairs = {{}}
+local partCenters = {{}}
+local count = 0
+for _, desc in ipairs(root:GetDescendants()) do
+    count += 1
+    if count % 250 == 0 then
+        task.wait()
+    end
+    if desc:IsA("BasePart") and not desc:IsA("Terrain") then
+        if (not desc.Anchored) and desc.Position.Y > 8 and desc.Parent ~= nil and not desc:FindFirstAncestorWhichIsA("Humanoid") then
+            if #unanchored < limit then
+                table.insert(unanchored, {{
+                    path = desc:GetFullName(),
+                    y = math.floor(desc.Position.Y * 100 + 0.5) / 100,
+                    size = {{ desc.Size.X, desc.Size.Y, desc.Size.Z }},
+                }})
+            end
+        end
+        if desc:IsA("MeshPart") and (desc.MeshId == nil or desc.MeshId == "") then
+            if #emptyMeshes < limit then
+                table.insert(emptyMeshes, desc:GetFullName())
+            end
+        end
+        if #partCenters < 400 then
+            table.insert(partCenters, desc)
+        end
+    elseif desc:IsA("GuiObject") and desc.Visible then
+        local ap = desc.AbsolutePosition
+        local as = desc.AbsoluteSize
+        local zeroSize = (as.X <= 0 or as.Y <= 0)
+        local offScreen = false
+        local sg = desc:FindFirstAncestorWhichIsA("ScreenGui")
+        if sg ~= nil then
+            local vp = sg.AbsoluteSize
+            if vp.X > 0 and vp.Y > 0 then
+                offScreen = (ap.X + as.X <= 0 or ap.Y + as.Y <= 0 or ap.X >= vp.X or ap.Y >= vp.Y)
+            end
+        end
+        if (zeroSize or offScreen) and #guiIssues < limit then
+            table.insert(guiIssues, {{
+                path = desc:GetFullName(),
+                zero_size = zeroSize,
+                off_screen = offScreen,
+            }})
+        end
+    end
+end
+for i = 1, #partCenters do
+    if #overlapPairs >= limit then break end
+    local a = partCenters[i]
+    for j = i + 1, #partCenters do
+        local b = partCenters[j]
+        if a.Parent == b.Parent and (a.Position - b.Position).Magnitude < 0.05 and (a.Size - b.Size).Magnitude < 0.05 then
+            table.insert(overlapPairs, {{ a = a:GetFullName(), b = b:GetFullName() }})
+            if #overlapPairs >= limit then break end
+        end
+    end
+end
+return HttpService:JSONEncode({{
+    ok = true,
+    root = root:GetFullName(),
+    scanned = count,
+    unanchored_elevated = unanchored,
+    coincident_parts = overlapPairs,
+    empty_mesh_parts = emptyMeshes,
+    gui_issues = guiIssues,
+}})
+""".strip()
+
+
+def place_snapshot_program(root: str = "Workspace", *, max_depth: int = 4, max_nodes: int = 500) -> str:
+    """Build Luau that captures a compact structural & attribute/script-length fingerprint under ``root``."""
+    if max_depth < 1 or max_depth > 10:
+        raise EditError("max_depth must be from 1 to 10")
+    if max_nodes < 10 or max_nodes > 2000:
+        raise EditError("max_nodes must be from 10 to 2000")
+    return f"""
+{_HELPERS}
+local root = resolve({luau_string(root)})
+if root == nil then
+    return HttpService:JSONEncode({{ ok = false, error = "root not found: " .. {luau_string(root)} }})
+end
+local maxDepth = {int(max_depth)}
+local maxNodes = {int(max_nodes)}
+local nodes = {{}}
+local truncated = false
+local function digest(inst)
+    local parts = {{ inst.ClassName }}
+    if inst:IsA("LuaSourceContainer") then
+        local src = inst.Source
+        table.insert(parts, "src:" .. tostring(#src) .. ":" .. string.sub(src, 1, 32))
+    elseif inst:IsA("BasePart") then
+        local p = inst.Position
+        local s = inst.Size
+        table.insert(parts, string.format("%.2f,%.2f,%.2f|%.2f,%.2f,%.2f|%s", p.X, p.Y, p.Z, s.X, s.Y, s.Z, tostring(inst.Anchored)))
+    elseif inst:IsA("ValueBase") then
+        local okV, val = pcall(function() return inst.Value end)
+        if okV then table.insert(parts, "val:" .. tostring(val)) end
+    end
+    local attrs = inst:GetAttributes()
+    local attrKeys = {{}}
+    for k in pairs(attrs) do table.insert(attrKeys, k) end
+    table.sort(attrKeys)
+    for _, k in ipairs(attrKeys) do
+        table.insert(parts, k .. "=" .. tostring(attrs[k]))
+    end
+    local tags = inst:GetTags()
+    if #tags > 0 then
+        table.sort(tags)
+        table.insert(parts, "tags:" .. table.concat(tags, ","))
+    end
+    return table.concat(parts, ";")
+end
+local function walk(inst, depth)
+    if #nodes >= maxNodes then
+        truncated = true
+        return
+    end
+    nodes[inst:GetFullName()] = {{ class_name = inst.ClassName, digest = digest(inst) }}
+    if depth >= maxDepth then return end
+    for idx, child in ipairs(inst:GetChildren()) do
+        if idx % 100 == 0 then task.wait() end
+        walk(child, depth + 1)
+        if truncated then return end
+    end
+end
+walk(root, 0)
+return HttpService:JSONEncode({{ ok = true, root = root:GetFullName(), truncated = truncated, nodes = nodes }})
+""".strip()
+
+
+def bulk_replace_program(
+    query: str,
+    replace_with: str,
+    *,
+    root: str = "game",
+    literal: bool = True,
+    dry_run: bool = True,
+    limit: int = 50,
+    undo_name: str | None = "RblxMCP Find and Replace",
+) -> str:
+    """Build Luau that previews or atomically applies find/replace across scripts under ``root``."""
+    if not query:
+        raise EditError("query must not be empty")
+    if query == replace_with:
+        raise EditError("query and replace_with are identical")
+    if limit < 1 or limit > 200:
+        raise EditError("limit must be from 1 to 200")
+    literal_flag = "true" if literal else "false"
+    dry_flag = "true" if dry_run else "false"
+    body = f"""
+{_HELPERS}
+local root = resolve({luau_string(root)})
+if root == nil then
+    return HttpService:JSONEncode({{ ok = false, error = "root not found: " .. {luau_string(root)} }})
+end
+local needle = {luau_string(query)}
+local replacement = {luau_string(replace_with)}
+local isLiteral = {literal_flag}
+local dryRun = {dry_flag}
+local limit = {int(limit)}
+local function applyReplace(src)
+    if isLiteral then
+        local out = {{}}
+        local count = 0
+        local pos = 1
+        while true do
+            local s, e = string.find(src, needle, pos, true)
+            if s == nil then
+                table.insert(out, string.sub(src, pos))
+                break
+            end
+            table.insert(out, string.sub(src, pos, s - 1))
+            table.insert(out, replacement)
+            count += 1
+            pos = e + 1
+        end
+        return table.concat(out), count
+    end
+    local updated, count = string.gsub(src, needle, replacement)
+    return updated, count
+end
+local containers = {{}}
+if root == game then
+    for _, svcName in ipairs({{ "Workspace", "ReplicatedFirst", "ReplicatedStorage", "ServerScriptService", "ServerStorage", "StarterGui", "StarterPack", "StarterPlayer" }}) do
+        local okS, svc = pcall(function() return game:GetService(svcName) end)
+        if okS and svc ~= nil then table.insert(containers, svc) end
+    end
+else
+    table.insert(containers, root)
+end
+local matchedScripts = {{}}
+local totalReplacements = 0
+for _, container in ipairs(containers) do
+    for idx, inst in ipairs(container:GetDescendants()) do
+        if idx % 200 == 0 then task.wait() end
+        if inst:IsA("LuaSourceContainer") then
+            local src = inst.Source
+            local updated, count = applyReplace(src)
+            if count > 0 then
+                totalReplacements += count
+                if #matchedScripts < limit then
+                    table.insert(matchedScripts, {{ path = inst:GetFullName(), class_name = inst.ClassName, count = count }})
+                end
+                if not dryRun then
+                    inst.Source = updated
+                end
+            end
+        end
+    end
+end
+return HttpService:JSONEncode({{
+    ok = true,
+    dry_run = dryRun,
+    scripts_matched = #matchedScripts,
+    total_replacements = totalReplacements,
+    scripts = matchedScripts,
+}})
+""".strip()
+    if undo_name and not dry_run:
+        return wrap_undo_recording(body, undo_name)
+    return body
+
+
+def network_sim_program(
+    action: str = "get",
+    *,
+    inbound_delay_ms: float = 0,
+    outbound_delay_ms: float = 0,
+    inbound_jitter_ms: float = 0,
+    outbound_jitter_ms: float = 0,
+    inbound_loss_pct: float = 0,
+    outbound_loss_pct: float = 0,
+) -> str:
+    """Build Luau to get, set, or reset NetworkSettings latency/jitter/packet-loss simulation."""
+    if action not in {"get", "set", "reset"}:
+        raise EditError(f"action must be get, set, or reset, not {action!r}")
+    write_block = ""
+    if action == "reset":
+        write_block = """
+net.InboundNetworkMinDelayMs = 0
+net.OutboundNetworkMinDelayMs = 0
+net.InboundNetworkJitterMs = 0
+net.OutboundNetworkJitterMs = 0
+net.InboundNetworkLossPercent = 0
+net.OutboundNetworkLossPercent = 0
+"""
+    elif action == "set":
+        write_block = f"""
+net.InboundNetworkMinDelayMs = {_finite(inbound_delay_ms)}
+net.OutboundNetworkMinDelayMs = {_finite(outbound_delay_ms)}
+net.InboundNetworkJitterMs = {_finite(inbound_jitter_ms)}
+net.OutboundNetworkJitterMs = {_finite(outbound_jitter_ms)}
+net.InboundNetworkLossPercent = {_finite(inbound_loss_pct)}
+net.OutboundNetworkLossPercent = {_finite(outbound_loss_pct)}
+"""
+    return f"""
+local HttpService = game:GetService("HttpService")
+local ok, net = pcall(function() return settings():GetService("NetworkSettings") end)
+if not ok or net == nil then
+    return HttpService:JSONEncode({{ ok = false, error = "NetworkSettings unavailable: " .. tostring(net) }})
+end
+{write_block.strip()}
+return HttpService:JSONEncode({{
+    ok = true,
+    state = {{
+        inbound_delay_ms = net.InboundNetworkMinDelayMs,
+        outbound_delay_ms = net.OutboundNetworkMinDelayMs,
+        inbound_jitter_ms = net.InboundNetworkJitterMs,
+        outbound_jitter_ms = net.OutboundNetworkJitterMs,
+        inbound_loss_pct = net.InboundNetworkLossPercent,
+        outbound_loss_pct = net.OutboundNetworkLossPercent,
+    }},
+}})
+""".strip()
+
+
+def device_sim_program(
+    action: str = "get",
+    *,
+    device_id: str | None = None,
+    orientation: str | None = None,
+) -> str:
+    """Build Luau to inspect, list presets, set, or reset StudioDeviceSimulatorService."""
+    if action not in {"get", "list", "set", "reset"}:
+        raise EditError(f"action must be get, list, set, or reset, not {action!r}")
+    if action == "set" and not device_id and not orientation:
+        raise EditError("device_id or orientation is required when action='set'")
+    dev_lit = luau_string(device_id) if device_id else "nil"
+    ori_lit = luau_string(orientation) if orientation else "nil"
+    return f"""
+local HttpService = game:GetService("HttpService")
+local ok, sim = pcall(function() return game:GetService("StudioDeviceSimulatorService") end)
+if not ok or sim == nil then
+    return HttpService:JSONEncode({{ ok = false, error = "StudioDeviceSimulatorService unavailable: " .. tostring(sim) }})
+end
+local action = {luau_string(action)}
+if action == "list" then
+    local raw = sim:GetDeviceListAsync()
+    local devices = {{}}
+    for _, entry in ipairs(raw) do
+        local id = type(entry) == "table" and (entry.DeviceId or entry.deviceId or entry.Id or entry.id) or tostring(entry)
+        if id ~= nil then
+            local okInfo, info = pcall(function() return sim:GetDeviceInfoAsync(tostring(id)) end)
+            if okInfo and type(info) == "table" then
+                table.insert(devices, {{
+                    device_id = tostring(id),
+                    name = info.Name or tostring(id),
+                    platform = info.Platform and tostring(info.Platform) or nil,
+                    resolution = info.Resolution and {{ info.Resolution.X, info.Resolution.Y }} or nil,
+                }})
+            else
+                table.insert(devices, {{ device_id = tostring(id) }})
+            end
+        end
+    end
+    return HttpService:JSONEncode({{ ok = true, devices = devices }})
+elseif action == "reset" then
+    pcall(function() sim:SetDeviceAsync("default") end)
+elseif action == "set" then
+    local targetId = {dev_lit}
+    local targetOri = {ori_lit}
+    if targetId ~= nil then
+        local okSet, errSet = pcall(function() sim:SetDeviceAsync(targetId) end)
+        if not okSet then
+            return HttpService:JSONEncode({{ ok = false, error = "SetDeviceAsync failed: " .. tostring(errSet) }})
+        end
+    end
+    if targetOri ~= nil then
+        local enumOri = Enum.ScreenOrientation[targetOri]
+        if enumOri == nil then
+            return HttpService:JSONEncode({{ ok = false, error = "Unknown ScreenOrientation: " .. tostring(targetOri) }})
+        end
+        pcall(function() sim:SetOrientationAsync(enumOri) end)
+    end
+end
+local okD, dev = pcall(function() return sim:GetDeviceAsync() end)
+local okR, res = pcall(function() return sim:GetResolutionAsync() end)
+local okO, ori = pcall(function() return sim:GetOrientationAsync() end)
+return HttpService:JSONEncode({{
+    ok = true,
+    device_id = okD and tostring(dev) or nil,
+    resolution = okR and res and {{ res.X, res.Y }} or nil,
+    orientation = okO and ori and ori.Name or nil,
+}})
+""".strip()
+
+
+def export_rbxm_program(paths: list[str]) -> str:
+    """Build Luau to serialize instances via SerializationService + Base64 EncodingService."""
+    if not paths:
+        raise EditError("instance_paths must not be empty")
+    path_lits = ", ".join(luau_string(p) for p in paths)
+    return f"""
+{_HELPERS}
+local SerializationService = game:GetService("SerializationService")
+local EncodingService = game:GetService("EncodingService")
+local targets = {{}}
+for _, p in ipairs({{ {path_lits} }}) do
+    local inst = resolve(p)
+    if inst == nil then
+        return HttpService:JSONEncode({{ ok = false, error = "instance not found: " .. p }})
+    end
+    table.insert(targets, inst)
+end
+local okSer, rawBuf = pcall(function() return SerializationService:SerializeInstancesAsync(targets) end)
+if not okSer then
+    return HttpService:JSONEncode({{ ok = false, error = "SerializeInstancesAsync failed: " .. tostring(rawBuf) }})
+end
+local okEnc, b64Buf = pcall(function() return EncodingService:Base64Encode(rawBuf) end)
+if not okEnc then
+    return HttpService:JSONEncode({{ ok = false, error = "Base64Encode failed: " .. tostring(b64Buf) }})
+end
+return HttpService:JSONEncode({{ ok = true, instance_count = #targets, base64 = buffer.tostring(b64Buf) }})
+""".strip()
+
+
+def import_rbxm_program(
+    data_b64: str,
+    parent_path: str,
+    *,
+    undo_name: str | None = "RblxMCP Import RBXM",
+) -> str:
+    """Build Luau to deserialize a base64 .rbxm payload under ``parent_path`` with rollback on error."""
+    if not data_b64:
+        raise EditError("base64 payload is empty")
+    body = f"""
+{_HELPERS}
+local SerializationService = game:GetService("SerializationService")
+local EncodingService = game:GetService("EncodingService")
+local parentInst = resolve({luau_string(parent_path)})
+if parentInst == nil then
+    return HttpService:JSONEncode({{ ok = false, error = "parent not found: " .. {luau_string(parent_path)} }})
+end
+local rawBuf = EncodingService:Base64Decode(buffer.fromstring({luau_string(data_b64)}))
+local instances = SerializationService:DeserializeInstancesAsync(rawBuf)
+local imported = {{}}
+local okAttach, errAttach = pcall(function()
+    for idx, inst in ipairs(instances) do
+        inst.Parent = parentInst
+        table.insert(imported, inst:GetFullName())
+        if idx % 25 == 0 then task.wait() end
+    end
+end)
+if not okAttach then
+    for _, inst in ipairs(instances) do
+        pcall(function() inst:Destroy() end)
+    end
+    return HttpService:JSONEncode({{ ok = false, error = tostring(errAttach) }})
+end
+return HttpService:JSONEncode({{ ok = true, imported = imported }})
+""".strip()
+    return wrap_undo_recording(body, undo_name) if undo_name else body
+
+
+def asset_sanitize_program(
+    asset_id: int,
+    parent_path: str = "Workspace",
+    *,
+    name: str | None = None,
+    preview_only: bool = False,
+    strip_scripts: bool = True,
+    strip_package_links: bool = True,
+    undo_name: str | None = "RblxMCP Insert Sanitized Asset",
+) -> str:
+    """Build Luau to load an asset unparented, inspect/strip executable scripts & PackageLinks, then preview or parent."""
+    preview_flag = "true" if preview_only else "false"
+    strip_scripts_flag = "true" if strip_scripts else "false"
+    strip_pkgs_flag = "true" if strip_package_links else "false"
+    name_lit = luau_string(name) if name else "nil"
+    body = f"""
+{_HELPERS}
+local InsertService = game:GetService("InsertService")
+local assetId = {int(asset_id)}
+local previewOnly = {preview_flag}
+local stripScripts = {strip_scripts_flag}
+local stripPackageLinks = {strip_pkgs_flag}
+local customName = {name_lit}
+local okLoad, container = pcall(function() return InsertService:LoadAsset(assetId) end)
+if not okLoad or container == nil then
+    return HttpService:JSONEncode({{ ok = false, error = "InsertService:LoadAsset failed: " .. tostring(container) }})
+end
+container.Parent = nil
+local removedScripts = {{}}
+local removedPackages = {{}}
+local hierarchy = {{}}
+for idx, desc in ipairs(container:GetDescendants()) do
+    if idx % 200 == 0 then task.wait() end
+    if desc:IsA("LuaSourceContainer") then
+        table.insert(removedScripts, {{ name = desc.Name, class_name = desc.ClassName }})
+        if stripScripts then desc:Destroy() end
+    elseif desc:IsA("PackageLink") then
+        table.insert(removedPackages, {{ name = desc.Name, class_name = desc.ClassName }})
+        if stripPackageLinks then desc:Destroy() end
+    elseif #hierarchy < 80 then
+        table.insert(hierarchy, {{ name = desc.Name, class_name = desc.ClassName }})
+    end
+end
+if previewOnly then
+    container:Destroy()
+    return HttpService:JSONEncode({{
+        ok = true,
+        preview_only = true,
+        asset_id = assetId,
+        found_scripts = removedScripts,
+        found_package_links = removedPackages,
+        hierarchy_sample = hierarchy,
+    }})
+end
+local parentInst = resolve({luau_string(parent_path)})
+if parentInst == nil then
+    container:Destroy()
+    return HttpService:JSONEncode({{ ok = false, error = "parent not found: " .. {luau_string(parent_path)} }})
+end
+local inserted = {{}}
+for _, child in ipairs(container:GetChildren()) do
+    if customName ~= nil and #container:GetChildren() == 1 then
+        child.Name = customName
+    end
+    child.Parent = parentInst
+    table.insert(inserted, child:GetFullName())
+end
+container:Destroy()
+return HttpService:JSONEncode({{
+    ok = true,
+    preview_only = false,
+    asset_id = assetId,
+    inserted = inserted,
+    removed_scripts = stripScripts and removedScripts or {{}},
+    removed_package_links = stripPackageLinks and removedPackages or {{}},
+}})
+""".strip()
+    if undo_name and not preview_only:
+        return wrap_undo_recording(body, undo_name)
+    return body
+
+
+
 def chunked(items: list[Any], size: int) -> list[list[Any]]:
     if size < 1:
         raise EditError("chunk size must be at least 1")
